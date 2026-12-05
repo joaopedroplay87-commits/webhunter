@@ -872,12 +872,43 @@ const PLAN_PRICES = { pro: 19.9, ultra: 34.9 };
 const MATERIAL_PRICE = 10;
 
 async function openPix() {
-  const [settings, dash] = await Promise.all([api("/api/settings"), api("/api/dashboard")]);
+  const [settings, dash, mpStatus, publicPix] = await Promise.all([
+    api("/api/settings"),
+    api("/api/dashboard"),
+    api("/api/mp/status").catch(() => ({ connected: false })),
+    api("/api/public/pix-key").catch(() => ({ pixKey: "" })),
+  ]);
   let tier = "pro";
   let material = false;
   let step = "planos";
-  const pixKey = (settings.pixKey || "").trim();
-  const waDigits = (settings.supportWhatsapp || "").replace(/\D/g, "");
+  let mpCharge = null;
+  let mpPaid = false;
+  let mpError = "";
+  let mpCopied = false;
+  let mpTimer = null;
+  const mpConnected = mpStatus.connected === true;
+  const pixKey = (publicPix.pixKey || "").trim();
+  function stopMpPoll() {
+    if (mpTimer) { clearInterval(mpTimer); mpTimer = null; }
+  }
+  function startMpPoll() {
+    stopMpPoll();
+    mpTimer = setInterval(async () => {
+      if (!mpCharge || mpPaid) { stopMpPoll(); return; }
+      // O modal fechou ou a tela mudou: para de conferir.
+      if (!document.querySelector("#mp-check")) { stopMpPoll(); return; }
+      try {
+        const r = await post(`/api/mp/pix/${mpCharge.id}/check`);
+        if (r.status === "aprovado") { mpPaid = true; mpError = ""; stopMpPoll(); render(); }
+        else if (r.status === "expirado" || r.status === "cancelado") {
+          mpCharge = null;
+          mpError = "Essa cobrança venceu ou foi cancelada. Gere uma nova para pagar.";
+          stopMpPoll();
+          render();
+        }
+      } catch { /* tenta de novo no próximo ciclo */ }
+    }, 6000);
+  }
   const benefits = () => [
     tier === "ultra" ? "Até 700 leads com WhatsApp por dia" : "Até 350 leads com WhatsApp por dia",
     "Até 200 envios de WhatsApp por dia",
@@ -887,6 +918,7 @@ async function openPix() {
   const total = () => PLAN_PRICES[tier] + (material ? MATERIAL_PRICE : 0);
 
   function render() {
+    stopMpPoll();
     const planName = tier === "ultra" ? "Ultra" : "Pro";
     let inner = "";
     if (step === "planos") {
@@ -941,15 +973,43 @@ async function openPix() {
           <p class="small" style="margin:0">Se não for para você, devolvemos 100% do valor em até 48 h. Sem perguntas difíceis.</p>
         </div>`;
     } else {
+      const mpHtml = !mpConnected ? "" : mpPaid ? `
+        <div class="card" style="margin-top:12px">
+          <h3 class="font-display" style="margin:0 0 6px">Pagar pelo Mercado Pago (liberação automática)</h3>
+          <p class="ok-msg" role="status" style="margin:6px 0">Pagamento confirmado pelo Mercado Pago!</p>
+          <p class="small">Seu plano ${planName} já está liberado por 30 dias, com os limites dele valendo a partir de agora. Não precisa esperar confirmação manual.</p>
+          <button type="button" class="btn btn-green" data-close style="margin-top:10px;width:100%">Começar a usar</button>
+        </div>` : !mpCharge ? `
+        <div class="card" style="margin-top:12px">
+          <h3 class="font-display" style="margin:0 0 6px">Pagar pelo Mercado Pago (liberação automática)</h3>
+          <p class="small">Gere o Pix pelo Mercado Pago com QR Code e código copia e cola. Assim que o Mercado Pago confirmar o pagamento, seu plano é liberado na hora, nesta mesma tela.</p>
+          ${mpError ? `<p class="error" role="alert">${esc(mpError)}</p>` : ""}
+          <button type="button" class="btn btn-green" id="mp-generate" style="width:100%">Gerar Pix de ${brl(total())} pelo Mercado Pago</button>
+        </div>` : `
+        <div class="card" style="margin-top:12px">
+          <h3 class="font-display" style="margin:0 0 6px">Pagar pelo Mercado Pago (liberação automática)</h3>
+          ${mpCharge.qrCodeBase64 ? `<img id="mp-qr" src="data:image/png;base64,${mpCharge.qrCodeBase64}" alt="QR Code do Pix gerado pelo Mercado Pago" style="display:block;width:208px;height:208px;margin:10px auto;border-radius:12px;background:#fff">` : ""}
+          <p class="small" style="font-weight:700;margin-bottom:4px">Pix copia e cola</p>
+          <p class="small" style="word-break:break-all;margin:0"><code class="k">${esc(mpCharge.qrCode)}</code></p>
+          <button type="button" class="btn btn-navy" id="mp-copy" style="margin-top:10px;width:100%">${mpCopied ? "Código copiado ✓" : "Copiar código Pix"}</button>
+          <p class="small muted" role="status" style="margin-top:10px">Aguardando o pagamento. A tela confere sozinha a cada alguns segundos e libera seu plano assim que o Mercado Pago confirmar.</p>
+          ${mpError ? `<p class="error" role="alert">${esc(mpError)}</p>` : ""}
+          <button type="button" class="btn btn-ghost" id="mp-check" style="width:100%">Já paguei, conferir agora</button>
+        </div>`;
       inner = `
         <h2 class="font-display" style="margin-top:0">Pagamento por Pix</h2>
         <p>Plano <b>${planName}</b>${material ? " + material Como vender sites com IA" : ""} · Total: <b>${brl(total())}</b></p>
-        ${pixKey ? `
-          <p style="font-weight:600;font-size:14px;margin-bottom:4px">Chave Pix</p>
-          <p><code class="k" style="font-size:16px">${esc(pixKey)}</code></p>
-          <button type="button" class="btn btn-navy" id="pix-copy">Copiar chave Pix</button>
-          <p class="small muted">Pague no aplicativo do seu banco usando essa chave e o valor exato de ${brl(total())}.</p>`
-        : `<p class="small">A chave Pix ainda não foi configurada. ${waDigits ? `Fale com o suporte no WhatsApp para receber a chave: <a href="https://wa.me/${waDigits}" target="_blank" rel="noopener">chamar o suporte</a>.` : "Fale com o suporte para receber a chave."}</p>`}
+        ${mpHtml}
+        ${mpPaid ? "" : `
+        <div class="card" style="margin-top:12px">
+          <h3 class="font-display" style="margin:0 0 6px">${mpConnected ? "Ou pague direto na chave Pix (confirmação manual)" : "Como pagar com Pix"}</h3>
+          ${pixKey ? `
+            <p style="font-weight:600;font-size:14px;margin-bottom:4px">Chave Pix</p>
+            <p><code class="k" style="font-size:16px">${esc(pixKey)}</code></p>
+            <button type="button" class="btn btn-navy" id="pix-copy">Copiar chave Pix</button>
+            <p class="small muted">Pague no aplicativo do seu banco usando essa chave e o valor exato de ${brl(total())}.</p>`
+          : `<p class="small">A chave Pix ainda não foi configurada. Fale com o suporte na tela Ajuda, dentro do app, para receber a chave.</p>`}
+        </div>
         <p id="pix-error" class="error" role="alert" hidden></p>
         <p id="pix-done" class="ok-msg" hidden>Pedido enviado. O administrador confere o Pix no extrato do banco dele (nome, valor e horário) e libera seu acesso. Você vê o aviso aqui no Início.</p>
         <div class="row" style="margin-top:12px">
@@ -960,18 +1020,28 @@ async function openPix() {
           <summary class="small">Como o pagamento é processado</summary>
           <p class="small">Você paga por Pix direto para a chave acima. Depois de tocar em Já paguei, o pedido vai para o administrador, que confere nome, valor e horário no extrato do próprio banco. Só depois dessa confirmação o plano é liberado. Nenhuma liberação é automática.</p>
         </details>
-        ${waDigits ? `<p class="small" style="margin-top:10px">Dúvidas? <a href="https://wa.me/${waDigits}" target="_blank" rel="noopener">Fale com o suporte no WhatsApp</a>.</p>` : ""}`;
+        <p class="small" style="margin-top:10px">Dúvidas? Fale com o suporte na tela Ajuda, dentro do app.</p>`}`;
     }
     openModal(`<div>${inner}</div>`);
     bind();
+    if (step === "pix" && mpCharge && !mpPaid) startMpPoll();
   }
 
   function bind() {
     document.querySelectorAll("[data-tier]").forEach((b) =>
-      b.addEventListener("click", () => { tier = b.getAttribute("data-tier"); render(); }),
+      b.addEventListener("click", () => {
+        tier = b.getAttribute("data-tier");
+        // Mudou o plano ou o material, a cobrança antiga não vale mais.
+        mpCharge = null; mpPaid = false; mpError = "";
+        render();
+      }),
     );
     const mat = $("#pix-material");
-    if (mat) mat.addEventListener("change", () => { material = mat.checked; render(); });
+    if (mat) mat.addEventListener("change", () => {
+      material = mat.checked;
+      mpCharge = null; mpPaid = false; mpError = "";
+      render();
+    });
     const cont = $("#pix-continue");
     if (cont) cont.addEventListener("click", () => { step = "pagamento"; render(); });
     const back = $("#pix-back");
@@ -988,7 +1058,9 @@ async function openPix() {
         e.preventDefault();
         const errEl = $("#pix-form-error");
         const fail = (m) => { errEl.textContent = m; errEl.hidden = false; };
-        // O CPF ou CNPJ fica só neste formulário: nunca é enviado ao servidor.
+        // O CPF ou CNPJ fica só neste formulário e só vai ao servidor quando
+        // a cobrança é gerada pelo Mercado Pago, que precisa dele; ele nunca
+        // é guardado no WebHunter.
         if ($("#pix-name").value.trim().length < 2) return fail("Escreva seu nome completo para gerar o Pix.");
         const docDigits = doc.value.replace(/\D/g, "");
         if (docDigits.length !== 11 && docDigits.length !== 14) return fail("Confira o CPF ou CNPJ: são 11 dígitos (CPF) ou 14 dígitos (CNPJ).");
@@ -996,10 +1068,12 @@ async function openPix() {
         if (phoneDigits.length !== 10 && phoneDigits.length !== 11) return fail("Confira o celular: use DDD + número, por exemplo (31) 99999-9999.");
         form.dataset.payerName = $("#pix-name").value.trim();
         form.dataset.payerPhone = phone.value;
+        form.dataset.payerDoc = docDigits;
         step = "pix";
         render();
         $("#modal-root").dataset.payerName = form.dataset.payerName;
         $("#modal-root").dataset.payerPhone = form.dataset.payerPhone;
+        $("#modal-root").dataset.payerDoc = form.dataset.payerDoc;
       });
     }
     const copy = $("#pix-copy");
@@ -1025,6 +1099,51 @@ async function openPix() {
         errEl.textContent = e.message;
         errEl.hidden = false;
       }
+    });
+    const mpGen = $("#mp-generate");
+    if (mpGen) mpGen.addEventListener("click", async () => {
+      mpGen.disabled = true;
+      try {
+        const r = await post("/api/mp/pix", {
+          tier, material,
+          payerName: $("#modal-root").dataset.payerName || user.name,
+          payerDoc: $("#modal-root").dataset.payerDoc || "",
+          payerPhone: $("#modal-root").dataset.payerPhone || "",
+        });
+        mpCharge = r;
+        mpCopied = false;
+        mpError = "";
+        render();
+      } catch (e) {
+        mpError = e.message;
+        render();
+      }
+    });
+    const mpCopy = $("#mp-copy");
+    if (mpCopy) mpCopy.addEventListener("click", async () => {
+      if (!mpCharge) return;
+      try {
+        await navigator.clipboard.writeText(mpCharge.qrCode);
+        mpCopied = true;
+        render();
+      } catch {
+        mpError = "Não foi possível copiar. Selecione o código e copie manualmente.";
+        render();
+      }
+    });
+    const mpCheck = $("#mp-check");
+    if (mpCheck) mpCheck.addEventListener("click", async () => {
+      if (!mpCharge) return;
+      mpCheck.disabled = true;
+      try {
+        const r = await post(`/api/mp/pix/${mpCharge.id}/check`);
+        if (r.status === "aprovado") { mpPaid = true; mpError = ""; }
+        else if (r.status === "expirado" || r.status === "cancelado") {
+          mpCharge = null;
+          mpError = "Essa cobrança venceu ou foi cancelada. Gere uma nova para pagar.";
+        }
+      } catch (e) { mpError = e.message; }
+      render();
     });
   }
 
@@ -1065,13 +1184,19 @@ async function screenAccount() {
     <section class="card">
       <h2 class="font-display">Segurança da conta</h2>
       <form id="password-form">
+        ${me.user.hasPassword ? `
         <label for="pw-current">Senha atual</label>
         <input type="password" id="pw-current" autocomplete="current-password" maxlength="72">
         <label for="pw-new">Nova senha</label>
         <input type="password" id="pw-new" autocomplete="new-password" maxlength="72">
-        <p class="hint">Pelo menos 8 caracteres, com letras e números. Ao trocar, todos os outros aparelhos são desconectados.</p>
+        <p class="hint">Pelo menos 8 caracteres, com letras e números. Ao trocar, todos os outros aparelhos são desconectados.</p>`
+        : `
+        <p class="small">Sua conta entrou pelo Google e ainda não tem senha. Defina uma senha para confirmar as ações do administrador, como conectar o Mercado Pago, trocar a chave Pix e sacar.</p>
+        <label for="pw-new">Definir senha</label>
+        <input type="password" id="pw-new" autocomplete="new-password" maxlength="72">
+        <p class="hint">Pelo menos 8 caracteres, com letras e números. Ao definir, todos os outros aparelhos são desconectados.</p>`}
         <p id="pw-msg" class="small" role="status"></p>
-        <button type="submit" class="btn btn-navy">Trocar senha</button>
+        <button type="submit" class="btn btn-navy">${me.user.hasPassword ? "Trocar senha" : "Definir senha"}</button>
       </form>
       <hr style="border:0;border-top:1px solid var(--border);margin:16px 0">
       <p class="small">Perdeu o celular ou desconfia que alguém entrou na sua conta? Encerre todas as sessões de uma vez.</p>
@@ -1100,9 +1225,10 @@ async function screenAccount() {
     e.preventDefault();
     const msg = $("#pw-msg");
     try {
-      await post("/api/change-password", { currentPassword: $("#pw-current").value, newPassword: $("#pw-new").value });
-      msg.innerHTML = '<span class="ok-msg">Senha trocada. Os outros aparelhos foram desconectados.</span>';
-      $("#pw-current").value = "";
+      const currentEl = $("#pw-current");
+      await post("/api/change-password", { currentPassword: currentEl ? currentEl.value : "", newPassword: $("#pw-new").value });
+      msg.innerHTML = '<span class="ok-msg">Senha salva. Os outros aparelhos foram desconectados.</span>';
+      if (currentEl) currentEl.value = "";
       $("#pw-new").value = "";
     } catch (e2) { msg.innerHTML = `<span class="error">${esc(e2.message)}</span>`; }
   });
@@ -1119,13 +1245,10 @@ async function screenAccount() {
 }
 
 async function screenSupport() {
-  const settings = await api("/api/settings");
-  const waDigits = (settings.supportWhatsapp || "").replace(/\D/g, "");
   root().innerHTML = `
     <section class="card">
       <h2 class="font-display">Falar com o suporte</h2>
-      ${settings.supportEmail ? `<p class="small">E-mail: <a href="mailto:${esc(settings.supportEmail)}">${esc(settings.supportEmail)}</a></p>` : ""}
-      ${waDigits ? `<a class="btn btn-wa" href="https://wa.me/${waDigits}" target="_blank" rel="noopener">Chamar o suporte no WhatsApp ${esc(fmtPhone(settings.supportWhatsapp))}</a>` : ""}
+      <p class="small">O suporte do WebHunter é aqui dentro do app: envie sua mensagem pelo formulário e a resposta aparece nesta tela. Sem WhatsApp e sem sair do WebHunter.</p>
       <form id="support-form" style="margin-top:12px">
         <label for="sup-subject">Assunto</label>
         <input type="text" id="sup-subject" maxlength="120" placeholder="Sobre o que você precisa de ajuda?">
@@ -1140,7 +1263,7 @@ async function screenSupport() {
     const msg = $("#sup-msg");
     try {
       await post("/api/support", { subject: $("#sup-subject").value, body: $("#sup-body").value });
-      msg.innerHTML = '<span class="ok-msg">Mensagem enviada. O suporte responde pelo seu e-mail ou WhatsApp.</span>';
+      msg.innerHTML = '<span class="ok-msg">Mensagem enviada. A resposta do suporte aparece aqui mesmo, dentro do app.</span>';
       e.target.reset();
     } catch (e2) { msg.innerHTML = `<span class="error">${esc(e2.message)}</span>`; }
   });
@@ -1166,6 +1289,237 @@ async function screenFeedback() {
       e.target.reset();
     } catch (e2) { msg.innerHTML = `<span class="error">${esc(e2.message)}</span>`; }
   });
+}
+
+// ---------- aba Saldo (Mercado Pago) do administrador ----------
+
+const MP_TOKEN_GUIDE_HTML = `
+  <section class="card">
+    <h3 class="font-display">Como criar o Access Token no Mercado Pago</h3>
+    <ol class="small" style="padding-left:18px;margin:6px 0">
+      <li>Entre no painel de desenvolvedores do Mercado Pago (mercadopago.com.br/developers) com a conta que vai receber as vendas.</li>
+      <li>Abra "Suas integrações" e toque em "Criar aplicação".</li>
+      <li>Dê um nome para a aplicação (por exemplo, WebHunter), escolha pagamentos online e crie.</li>
+      <li>Dentro da aplicação, abra "Credenciais de produção" e copie o <strong>Access Token</strong> (ele começa com APP_USR-).</li>
+      <li>Cole o token no campo aqui desta tela e confirme com a sua senha de administrador.</li>
+      <li>Para sacar por aqui, na mesma aplicação ative o produto de transferências (Payouts) e conclua as configurações que o Mercado Pago pedir. Em produção ele pode exigir o cadastro das chaves de assinatura; se um saque for recusado por isso, o motivo aparece no histórico de saques aqui embaixo.</li>
+    </ol>
+    <p class="small">Documentação oficial: <a href="https://www.mercadopago.com.br/developers/pt/docs/checkout-api-payments/integration-configuration/integrate-pix" target="_blank" rel="noopener">Pix no Mercado Pago</a> e <a href="https://www.mercadopago.com.br/developers/pt/docs/payouts/overview" target="_blank" rel="noopener">Transferências (Payouts)</a>.</p>
+  </section>`;
+
+async function renderAdminSaldo() {
+  const box = $("#admin-saldo");
+  if (!box) return;
+  let d;
+  let me;
+  try {
+    [d, me] = await Promise.all([api("/api/admin/mp"), api("/api/me")]);
+  } catch (e) {
+    box.innerHTML = `<section class="card"><p class="error" role="alert">${esc(e.message)}</p></section>`;
+    return;
+  }
+  const hasPassword = me.user.hasPassword === true;
+  let tokenInput = "";
+  let tokenPassword = "";
+  let tokenMsg = "";
+  let tokenIsError = false;
+  let confirmDisconnect = false;
+  let amount = "";
+  let withdrawPassword = "";
+  let withdrawMsg = "";
+  let withdrawIsError = false;
+  let confirmWithdraw = false;
+  let newPixKey = "";
+  let pixPassword = "";
+  let pixMsg = "";
+  let pixIsError = false;
+
+  function parseAmountCents() {
+    const v = Number(String(amount).replace(/\./g, "").replace(",", "."));
+    return Number.isFinite(v) ? Math.round(v * 100) : 0;
+  }
+  function amountValid() {
+    const cents = parseAmountCents();
+    return cents >= 100 && (d.availableCents === null || cents <= d.availableCents);
+  }
+  function amountProblem() {
+    const cents = parseAmountCents();
+    if (cents < 100) return "O saque mínimo é R$ 1,00.";
+    if (d.availableCents !== null && cents > d.availableCents) return "Esse valor passa do saldo disponível para saque.";
+    return "";
+  }
+
+  function draw() {
+    const cents = parseAmountCents();
+    const noPasswordCard = !hasPassword ? `
+      <section class="card" style="border-color:var(--warn)">
+        <p style="margin:0"><b>Defina uma senha antes de usar o Mercado Pago.</b> Sua conta entrou pelo Google e ainda não tem senha. Em Sua conta, na seção Segurança, defina uma senha: ela é pedida para conectar o Mercado Pago, trocar a chave Pix e sacar.</p>
+      </section>` : "";
+    if (!d.connected) {
+      box.innerHTML = `
+        ${noPasswordCard}
+        <section class="card">
+          <h2 class="font-display">Mercado Pago não conectado</h2>
+          <p class="small">Sem o Access Token, o dinheiro das vendas não cai em um saldo aqui dentro e o saque com Pix não funciona. O fluxo manual continua valendo: o cliente paga na sua chave Pix direta e você confirma na aba Pagamentos.</p>
+          <p class="small">Com o Mercado Pago conectado, a tela de pagamento gera o Pix pela API (QR Code e copia e cola), o plano do cliente libera sozinho quando o Mercado Pago confirma, e o saldo das vendas aparece aqui para você sacar com Pix.</p>
+        </section>
+        ${MP_TOKEN_GUIDE_HTML}
+        <section class="card">
+          <h3 class="font-display">Conectar o Mercado Pago</h3>
+          <label for="mp-token">Access Token de produção</label>
+          <input type="password" id="mp-token" autocomplete="off" maxlength="400" placeholder="APP_USR-..." value="${esc(tokenInput)}">
+          <label for="mp-token-password">Sua senha de administrador</label>
+          <input type="password" id="mp-token-password" autocomplete="current-password" maxlength="72" value="${esc(tokenPassword)}">
+          ${tokenMsg ? `<p class="${tokenIsError ? "error" : "ok-msg"}" role="${tokenIsError ? "alert" : "status"}">${esc(tokenMsg)}</p>` : ""}
+          <button type="button" class="btn btn-green" id="mp-save-token" style="width:100%" ${!hasPassword ? "disabled" : ""}>Conectar Mercado Pago</button>
+        </section>`;
+      bind();
+      return;
+    }
+    box.innerHTML = `
+      ${noPasswordCard}
+      <section class="card">
+        <h2 class="font-display">Saldo no Mercado Pago</h2>
+        ${d.balanceCents !== null ? `
+          <p style="font-size:28px;font-weight:900;margin:6px 0">${brl(d.balanceCents / 100)}</p>
+          <p class="small muted">Disponível para saque: ${brl((d.availableCents ?? 0) / 100)}${d.unavailableCents !== null && d.unavailableCents > 0 ? ` · a liberar: ${brl(d.unavailableCents / 100)}` : ""}</p>`
+        : `<p class="error" role="alert">${esc(d.balanceError || "Não foi possível ler o saldo agora.")}</p>`}
+        <button type="button" class="btn btn-ghost small" id="mp-refresh">Atualizar saldo</button>
+        <p class="small muted">O dinheiro fica na sua conta do Mercado Pago, não no WebHunter. Daqui você só consulta o saldo e manda o saque para a sua chave Pix.</p>
+      </section>
+      <section class="card">
+        <h3 class="font-display">Sacar com Pix</h3>
+        ${d.pixKey ? `<p class="small">Destino do saque: sua chave Pix <b>${esc(d.pixKey)}</b></p>` : `<p class="error" role="alert">Você ainda não cadastrou a sua chave Pix de destino. Cadastre no cartão "Chave Pix do saque" aqui embaixo para poder sacar.</p>`}
+        <label for="mp-amount">Valor do saque (R$)</label>
+        <input type="text" id="mp-amount" inputmode="decimal" placeholder="Ex.: 150,00" value="${esc(amount)}">
+        ${amount && amountProblem() ? `<p class="error" role="alert">${esc(amountProblem())}</p>` : ""}
+        <label for="mp-wd-password">Sua senha de administrador</label>
+        <input type="password" id="mp-wd-password" autocomplete="current-password" maxlength="72" value="${esc(withdrawPassword)}">
+        ${withdrawMsg ? `<p class="${withdrawIsError ? "error" : "ok-msg"}" role="${withdrawIsError ? "alert" : "status"}">${esc(withdrawMsg)}</p>` : ""}
+        ${confirmWithdraw ? `
+          <p style="font-weight:700">Sacar ${brl(cents / 100)} para a chave ${esc(d.pixKey)}?</p>
+          <div class="row">
+            <button type="button" class="btn btn-green" id="mp-withdraw-confirm">Sim, sacar agora</button>
+            <button type="button" class="btn btn-ghost" id="mp-withdraw-back">Voltar</button>
+          </div>` : `
+          <button type="button" class="btn btn-green" id="mp-withdraw" style="width:100%" ${!d.pixKey || !hasPassword ? "disabled" : ""}>Sacar com Pix</button>`}
+      </section>
+      <section class="card">
+        <h3 class="font-display">Chave Pix do saque</h3>
+        <p class="small">${d.pixKey ? `Chave atual: ${esc(d.pixKey)}. É para ela que o saque vai e é a mesma chave mostrada na tela de pagamento.` : "Nenhuma chave cadastrada ainda."} Por segurança, a troca só acontece aqui, com a sua senha. Nem a tela de perfil troca essa chave sem senha.</p>
+        <label for="mp-new-pix">Nova chave Pix</label>
+        <input type="text" id="mp-new-pix" maxlength="140" placeholder="CPF, e-mail, celular ou chave aleatória" value="${esc(newPixKey)}">
+        <label for="mp-pix-password">Sua senha de administrador</label>
+        <input type="password" id="mp-pix-password" autocomplete="current-password" maxlength="72" value="${esc(pixPassword)}">
+        ${pixMsg ? `<p class="${pixIsError ? "error" : "ok-msg"}" role="${pixIsError ? "alert" : "status"}">${esc(pixMsg)}</p>` : ""}
+        <button type="button" class="btn btn-navy" id="mp-save-pix" ${!hasPassword ? "disabled" : ""}>Trocar a chave Pix</button>
+      </section>
+      <section class="card">
+        <h3 class="font-display">Conexão com o Mercado Pago</h3>
+        <p class="small">Conectado com o ${esc(d.tokenHint)}. O token fica guardado só no servidor do WebHunter e nunca aparece inteiro em nenhuma tela.</p>
+        <label for="mp-token-password">Sua senha de administrador</label>
+        <input type="password" id="mp-token-password" autocomplete="current-password" maxlength="72" value="${esc(tokenPassword)}">
+        ${tokenMsg ? `<p class="${tokenIsError ? "error" : "ok-msg"}" role="${tokenIsError ? "alert" : "status"}">${esc(tokenMsg)}</p>` : ""}
+        ${confirmDisconnect ? `
+          <p style="font-weight:700">Desconectar o Mercado Pago? O Pix automático para e o saldo some desta tela (o dinheiro continua na sua conta do Mercado Pago).</p>
+          <div class="row">
+            <button type="button" class="btn btn-danger" id="mp-disconnect-confirm">Sim, desconectar</button>
+            <button type="button" class="btn btn-ghost" id="mp-disconnect-back">Voltar</button>
+          </div>` : `
+          <button type="button" class="btn btn-ghost" id="mp-disconnect">Desconectar o Mercado Pago</button>`}
+      </section>
+      ${MP_TOKEN_GUIDE_HTML}
+      <section>
+        <h3 class="font-display" style="font-size:18px">Histórico de saques</h3>
+        ${d.withdrawals.length ? d.withdrawals.map((w) => `
+          <article class="card">
+            <div class="lead-head">
+              <p class="lead-name">${brl(w.amountCents / 100)}</p>
+              <span class="chip ${w.status === "enviado" ? "green" : w.status === "falhou" ? "" : "amber"}">${w.status === "enviado" ? "Enviado" : w.status === "falhou" ? "Não saiu" : "Enviando"}</span>
+            </div>
+            <p class="small muted" style="margin:4px 0">Para a chave ${esc(w.pixKey)} · ${esc(fmtDate(w.createdAt))}</p>
+            ${w.detail ? `<p class="small" style="margin:2px 0">${esc(w.detail)}</p>` : ""}
+          </article>`).join("") : `<section class="card"><p style="margin:0">Nenhum saque feito ainda. Quando você sacar, cada tentativa fica registrada aqui com data, valor, chave de destino e a resposta do Mercado Pago.</p></section>`}
+      </section>`;
+    bind();
+  }
+
+  function bind() {
+    const keep = (id, setter) => {
+      const el = $(`#${id}`);
+      if (el) el.addEventListener("input", () => setter(el.value));
+    };
+    keep("mp-token", (v) => { tokenInput = v; });
+    keep("mp-token-password", (v) => { tokenPassword = v; });
+    keep("mp-amount", (v) => { amount = v.replace(/[^\d.,]/g, ""); });
+    keep("mp-wd-password", (v) => { withdrawPassword = v; });
+    keep("mp-new-pix", (v) => { newPixKey = v; });
+    keep("mp-pix-password", (v) => { pixPassword = v; });
+    const refresh = $("#mp-refresh");
+    if (refresh) refresh.addEventListener("click", () => renderAdminSaldo());
+    const saveToken = $("#mp-save-token");
+    if (saveToken) saveToken.addEventListener("click", async () => {
+      if (!tokenInput.trim() || !tokenPassword) { tokenMsg = "Cole o Access Token e escreva a sua senha."; tokenIsError = true; draw(); return; }
+      saveToken.disabled = true;
+      try {
+        await post("/api/admin/mp/token", { accessToken: tokenInput.trim(), password: tokenPassword });
+        tokenInput = ""; tokenPassword = ""; confirmDisconnect = false;
+        await renderAdminSaldo();
+        toast("Mercado Pago conectado. O saldo da sua conta já aparece aqui.");
+      } catch (e) { tokenMsg = e.message; tokenIsError = true; draw(); }
+    });
+    const disconnect = $("#mp-disconnect");
+    if (disconnect) disconnect.addEventListener("click", () => { confirmDisconnect = true; draw(); });
+    const disconnectBack = $("#mp-disconnect-back");
+    if (disconnectBack) disconnectBack.addEventListener("click", () => { confirmDisconnect = false; draw(); });
+    const disconnectConfirm = $("#mp-disconnect-confirm");
+    if (disconnectConfirm) disconnectConfirm.addEventListener("click", async () => {
+      if (!tokenPassword) { tokenMsg = "Escreva a sua senha para desconectar."; tokenIsError = true; draw(); return; }
+      disconnectConfirm.disabled = true;
+      try {
+        await post("/api/admin/mp/token", { accessToken: "", password: tokenPassword });
+        tokenPassword = ""; confirmDisconnect = false;
+        await renderAdminSaldo();
+        toast("Mercado Pago desconectado. O Pix automático parou e o fluxo manual continua funcionando.");
+      } catch (e) { tokenMsg = e.message; tokenIsError = true; draw(); }
+    });
+    const withdraw = $("#mp-withdraw");
+    if (withdraw) withdraw.addEventListener("click", () => {
+      const problem = amountProblem();
+      if (!withdrawPassword) { withdrawMsg = "Escreva a sua senha de administrador."; withdrawIsError = true; draw(); return; }
+      if (problem) { withdrawMsg = problem; withdrawIsError = true; draw(); return; }
+      withdrawMsg = ""; withdrawIsError = false;
+      confirmWithdraw = true;
+      draw();
+    });
+    const withdrawBack = $("#mp-withdraw-back");
+    if (withdrawBack) withdrawBack.addEventListener("click", () => { confirmWithdraw = false; draw(); });
+    const withdrawConfirm = $("#mp-withdraw-confirm");
+    if (withdrawConfirm) withdrawConfirm.addEventListener("click", async () => {
+      withdrawConfirm.disabled = true;
+      try {
+        const r = await post("/api/admin/mp/withdraw", { amountCents: parseAmountCents(), password: withdrawPassword });
+        confirmWithdraw = false;
+        amount = ""; withdrawPassword = "";
+        await renderAdminSaldo();
+        if (r.status === "enviado") toast(r.detail || "Saque enviado.");
+        else toast(r.detail || "O Mercado Pago recusou o saque. Nenhum valor saiu da conta.");
+      } catch (e) { confirmWithdraw = false; withdrawMsg = e.message; withdrawIsError = true; draw(); }
+    });
+    const savePix = $("#mp-save-pix");
+    if (savePix) savePix.addEventListener("click", async () => {
+      if (!newPixKey.trim() || !pixPassword) { pixMsg = "Escreva a nova chave Pix e a sua senha."; pixIsError = true; draw(); return; }
+      savePix.disabled = true;
+      try {
+        await post("/api/admin/mp/pix-key", { pixKey: newPixKey.trim(), password: pixPassword });
+        newPixKey = ""; pixPassword = "";
+        await renderAdminSaldo();
+        toast("Chave Pix de destino atualizada.");
+      } catch (e) { pixMsg = e.message; pixIsError = true; draw(); }
+    });
+  }
+
+  draw();
 }
 
 async function screenAdmin(tab) {
@@ -1197,7 +1551,9 @@ async function screenAdmin(tab) {
       <button type="button" class="chip-btn ${tab === "visao" ? "on" : ""}" data-tab="visao">Visão geral</button>
       <button type="button" class="chip-btn ${tab === "pagamentos" ? "on" : ""}" data-tab="pagamentos">Confirmar pagamentos ${pending.length ? `(${pending.length})` : ""}</button>
       <button type="button" class="chip-btn ${tab === "usuarios" ? "on" : ""}" data-tab="usuarios">Usuários</button>
+      <button type="button" class="chip-btn ${tab === "saldo" ? "on" : ""}" data-tab="saldo">Saldo</button>
     </div>
+    ${tab === "saldo" ? '<div id="admin-saldo"><p class="muted">Carregando o Mercado Pago...</p></div>' : ""}
     ${tab === "visao" ? `
       <section class="card"><h2 class="font-display">Vendas</h2>
         <div class="grid2">
@@ -1241,6 +1597,7 @@ async function screenAdmin(tab) {
   root().querySelectorAll("[data-tab]").forEach((b) =>
     b.addEventListener("click", () => screenAdmin(b.getAttribute("data-tab"))),
   );
+  if (tab === "saldo") renderAdminSaldo();
   root().querySelectorAll("[data-confirm]").forEach((b) =>
     b.addEventListener("click", async () => {
       if (b.dataset.confirm2 !== "1") { b.dataset.confirm2 = "1"; b.textContent = "Tem certeza? Toque de novo para liberar"; return; }
