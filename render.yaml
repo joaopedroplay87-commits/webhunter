@@ -1,0 +1,31 @@
+# Configuração pronta para o Render (https://render.com).
+# Ao criar o serviço a partir deste repositório, o Render lê este arquivo.
+# Lembre de preencher as variáveis PUBLIC_URL, GOOGLE_CLIENT_ID e
+# GOOGLE_CLIENT_SECRET no painel (elas ficam como sync: false abaixo).
+# Sem DATABASE_URL, o banco é o SQLite no disco persistente (/var/data).
+# Se um dia preencher DATABASE_URL com um Postgres, o disco deixa de ser
+# necessário para os dados.
+services:
+  - type: web
+    name: webhunter
+    env: node
+    plan: starter
+    buildCommand: "npm install --omit=dev --no-audit --no-fund"
+    startCommand: "node server/index.mjs"
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      - key: DATA_DIR
+        value: /var/data
+      - key: PUBLIC_URL
+        sync: false
+      - key: GOOGLE_CLIENT_ID
+        sync: false
+      - key: GOOGLE_CLIENT_SECRET
+        sync: false
+      - key: DATABASE_URL
+        sync: false
+    disk:
+      name: webhunter-data
+      mountPath: /var/data
+      sizeGB: 1

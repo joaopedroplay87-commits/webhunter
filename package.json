@@ -1,0 +1,1 @@
+{"dependencies":{"pg":"^8.13.0"},"description":"WebHunter — painel de prospecção: empresas reais sem site ou com site fraco, direto no WhatsApp. Versão para hospedagem própria (site de verdade), pronta para a Vercel.","engines":{"node":">=22.5"},"name":"webhunter","private":true,"scripts":{"start":"node server/index.mjs"},"type":"module","version":"1.0.0"}
