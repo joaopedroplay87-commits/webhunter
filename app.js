@@ -1,0 +1,1294 @@
+"use strict";
+/* WebHunter — aplicativo (versão site de verdade). Fala com a API em /api. */
+
+const TOKEN_KEY = "webhunter-token";
+const USER_KEY = "webhunter-user";
+
+let token = localStorage.getItem(TOKEN_KEY) || null;
+let user = null;
+try { user = JSON.parse(localStorage.getItem(USER_KEY) || "null"); } catch { user = null; }
+let screen = "inicio";
+let segmentParam = "";
+
+const $ = (sel) => document.querySelector(sel);
+const root = () => $("#screen-root");
+
+function esc(s) {
+  return String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+}
+function brl(v) { return Number(v).toLocaleString("pt-BR", { style: "currency", currency: "BRL" }); }
+function fmtPhone(phone) {
+  if (!phone) return "";
+  const d = String(phone).replace(/\D/g, "");
+  const local = d.startsWith("55") ? d.slice(2) : d;
+  if (local.length === 11) return `(${local.slice(0, 2)}) ${local.slice(2, 7)}-${local.slice(7)}`;
+  if (local.length === 10) return `(${local.slice(0, 2)}) ${local.slice(2, 6)}-${local.slice(6)}`;
+  return String(phone);
+}
+function fmtDate(iso) {
+  try { return new Date(iso).toLocaleString("pt-BR"); } catch { return ""; }
+}
+function toast(msg) {
+  const t = $("#toast");
+  t.textContent = msg;
+  t.hidden = false;
+  clearTimeout(toast._timer);
+  toast._timer = setTimeout(() => { t.hidden = true; }, 3200);
+}
+
+async function api(path, opts = {}) {
+  const res = await fetch(path, {
+    method: opts.method || "GET",
+    headers: {
+      "Content-Type": "application/json",
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    },
+    body: opts.body ? JSON.stringify(opts.body) : undefined,
+  });
+  let data = {};
+  try { data = await res.json(); } catch { /* resposta vazia */ }
+  if (!res.ok) {
+    if (res.status === 401 && token) { logout(false); }
+    throw new Error(data.error || "Algo deu errado. Tente de novo.");
+  }
+  return data;
+}
+const post = (path, body) => api(path, { method: "POST", body: body ?? {} });
+
+// ---------- sessão ----------
+
+function setSession(newToken, newUser) {
+  token = newToken;
+  user = newUser;
+  localStorage.setItem(TOKEN_KEY, token);
+  localStorage.setItem(USER_KEY, JSON.stringify(user));
+  showApp();
+}
+function logout(callApi = true) {
+  if (callApi && token) { post("/api/logout").catch(() => {}); }
+  token = null;
+  user = null;
+  localStorage.removeItem(TOKEN_KEY);
+  localStorage.removeItem(USER_KEY);
+  showAuth();
+}
+
+// Retorno do login com Google: o servidor redireciona para /#google=<json>
+// (ou =erro / =bloqueado / =nao-configurado).
+function handleGoogleReturn() {
+  if (!location.hash.startsWith("#google=")) return false;
+  const value = decodeURIComponent(location.hash.slice("#google=".length));
+  history.replaceState(null, "", location.pathname);
+  if (value === "erro") { showAuth("Não foi possível entrar com o Google. Tente de novo ou entre com e-mail e senha."); return true; }
+  if (value === "bloqueado") { showAuth("Conta bloqueada por muitas tentativas. Tente de novo em alguns minutos."); return true; }
+  if (value === "nao-configurado") { showAuth("O login com Google ainda não foi configurado neste site."); return true; }
+  try {
+    const data = JSON.parse(value);
+    if (data.token && data.user) { setSession(data.token, data.user); return true; }
+  } catch { /* cai para a tela de login */ }
+  showAuth("Não foi possível entrar com o Google. Tente de novo.");
+  return true;
+}
+
+// ---------- tela de entrar / criar conta ----------
+
+let authMode = "register";
+
+function showAuth(errorMsg) {
+  $("#app-screen").hidden = true;
+  $("#auth-screen").hidden = false;
+  const err = $("#auth-error");
+  if (errorMsg) { err.textContent = errorMsg; err.hidden = false; } else { err.hidden = true; }
+  applyAuthMode();
+  api("/api/config").then((cfg) => {
+    const note = $("#google-note");
+    if (!cfg.googleEnabled) {
+      note.hidden = false;
+      note.textContent = "O login com Google ainda não está ligado neste site. Crie sua conta com e-mail, que funciona normalmente.";
+    } else {
+      note.hidden = true;
+    }
+  }).catch(() => {});
+}
+
+function applyAuthMode() {
+  const reg = authMode === "register";
+  $("#auth-title").textContent = reg ? "Criar conta e testar grátis" : "Entrar no WebHunter";
+  $("#google-btn-label").textContent = reg ? "Criar conta com Google" : "Entrar com Google";
+  $("#name-field").hidden = !reg;
+  $("#password2-field").hidden = !reg;
+  $("#terms-field").hidden = !reg;
+  $("#password-hint").textContent = reg ? "Pelo menos 8 caracteres, com letras e números." : "";
+  $("#auth-password").setAttribute("autocomplete", reg ? "new-password" : "current-password");
+  $("#auth-submit").textContent = reg ? "Criar conta" : "Entrar";
+  $("#auth-switch-text").textContent = reg ? "Já tem conta?" : "Ainda não tem conta?";
+  $("#auth-switch-btn").textContent = reg ? "Entrar" : "Criar conta";
+}
+
+$("#auth-switch-btn").addEventListener("click", () => {
+  authMode = authMode === "register" ? "login" : "register";
+  $("#auth-error").hidden = true;
+  applyAuthMode();
+});
+
+$("#auth-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const err = $("#auth-error");
+  const fail = (msg) => { err.textContent = msg; err.hidden = false; };
+  err.hidden = true;
+  const email = $("#auth-email").value.trim();
+  const password = $("#auth-password").value;
+  try {
+    if (authMode === "register") {
+      const name = $("#auth-name").value.trim();
+      if (name.length < 2) return fail("Escreva seu nome.");
+      if (password.length < 8) return fail("A senha precisa ter pelo menos 8 caracteres, com letras e números.");
+      if (password !== $("#auth-password2").value) return fail("As senhas não conferem. Digite a mesma senha nos dois campos.");
+      if (!$("#auth-terms").checked) return fail("Para criar a conta, marque que leu e aceita os termos de uso e a política de privacidade.");
+      const data = await post("/api/register", { name, email, password });
+      setSession(data.token, data.user);
+    } else {
+      const data = await post("/api/login", { email, password });
+      setSession(data.token, data.user);
+    }
+  } catch (e2) {
+    fail(e2.message);
+  }
+});
+
+const LEGAL = {
+  termos: {
+    title: "Termos de uso",
+    body: "O WebHunter é uma ferramenta de prospecção comercial: ele reúne empresas reais com telefone público e ajuda você a entrar em contato oferecendo seus serviços. Você é responsável pelas mensagens que envia e pelo respeito às regras do WhatsApp e à legislação (incluindo a LGPD e as regras contra spam). O teste grátis dá direito a 10 leads e 10 mensagens. Os planos pagos duram 30 dias, são pagos uma única vez via Pix e não renovam sozinhos. A liberação do plano acontece após a confirmação manual do pagamento pelo administrador.",
+  },
+  privacidade: {
+    title: "Política de privacidade",
+    body: "Guardamos apenas o necessário para o WebHunter funcionar: seu nome, e-mail, senha com hash reforçado (nunca a senha pura), seus leads, modelos de mensagem, histórico de envios e configurações da conta. Os telefones das empresas são dados públicos divulgados por elas. Não vendemos seus dados. Você pode pedir a exclusão da sua conta e dos seus dados pelo suporte a qualquer momento.",
+  },
+};
+document.querySelectorAll("[data-legal]").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    const item = LEGAL[btn.getAttribute("data-legal")];
+    if (item) openModal(`<h2 class="font-display" style="margin-top:0">${esc(item.title)}</h2><p>${esc(item.body)}</p><button class="btn btn-navy" data-close>Fechar</button>`);
+  });
+});
+
+// ---------- modal ----------
+
+function openModal(html) {
+  $("#modal-root").innerHTML = `<div class="modal-back"><div class="modal" role="dialog" aria-modal="true">${html}</div></div>`;
+  $("#modal-root").querySelectorAll("[data-close]").forEach((b) =>
+    b.addEventListener("click", closeModal),
+  );
+  const back = $("#modal-root .modal-back");
+  back.addEventListener("click", (e) => { if (e.target === back) closeModal(); });
+}
+function closeModal() { $("#modal-root").innerHTML = ""; }
+
+// ---------- navegação ----------
+
+const MENU = [
+  { section: "Principal", items: [
+    { id: "inicio", label: "Início", icon: "⌂" },
+    { id: "buscar", label: "Buscar leads", icon: "⌕" },
+    { id: "leads", label: "Meus leads", icon: "👥" },
+    { id: "comousar", label: "Como usar", icon: "📖" },
+  ]},
+  { section: "Comunicação", items: [
+    { id: "mensagens", label: "Mensagens", icon: "✉" },
+    { id: "conversas", label: "Conversas", icon: "💬" },
+    { id: "historico", label: "Histórico de envios", icon: "↺" },
+  ]},
+  { section: "Ferramentas", items: [
+    { id: "prompts", label: "Prompts de sites", icon: "▦" },
+    { id: "importar", label: "Importar planilha", icon: "⬆" },
+    { id: "time", label: "Time", icon: "👤" },
+  ]},
+  { section: "Preferências", items: [
+    { id: "conta", label: "Sua conta", icon: "⚙" },
+    { id: "suporte", label: "Suporte", icon: "?" },
+    { id: "feedback", label: "Feedback", icon: "✎" },
+  ]},
+];
+const ADMIN_MENU = { section: "Administrador", items: [
+  { id: "admin", label: "Administrador", icon: "🛡" },
+  { id: "pagamentos", label: "Confirmar pagamentos", icon: "💳" },
+]};
+const TITLES = {};
+for (const g of [...MENU, ADMIN_MENU]) for (const i of g.items) TITLES[i.id] = i.label;
+const BOTTOM = [
+  { id: "inicio", label: "Início", icon: "⌂" },
+  { id: "buscar", label: "Buscar", icon: "⌕" },
+  { id: "leads", label: "Leads", icon: "👥" },
+  { id: "conversas", label: "Conversas", icon: "💬" },
+];
+
+function go(target) {
+  if (target.startsWith("buscar:")) {
+    segmentParam = target.slice("buscar:".length);
+    screen = "buscar";
+  } else {
+    if (target === "buscar") segmentParam = "";
+    screen = target;
+  }
+  $("#drawer-wrap").hidden = true;
+  window.scrollTo({ top: 0 });
+  renderShell();
+  renderScreen();
+}
+
+function renderShell() {
+  $("#avatar").textContent = (user?.name || "?").slice(0, 1).toUpperCase();
+  const groups = user?.isAdmin ? [...MENU, ADMIN_MENU] : MENU;
+  $("#drawer").innerHTML = `
+    <div class="logo"><span class="logo-badge sm">W<span class="logo-h">H</span></span><span class="logo-name">Web<b>Hunter</b></span></div>
+    ${groups.map((g) => `
+      <p class="group-title">${esc(g.section)}</p>
+      ${g.items.map((i) => `<button type="button" class="item ${screen === i.id ? "active" : ""}" data-go="${i.id}"><span style="width:24px;text-align:center" aria-hidden="true">${i.icon}</span>${esc(i.label)}</button>`).join("")}
+    `).join("")}
+    <div class="who">
+      <div class="avatar" aria-hidden="true">${esc((user?.name || "?").slice(0, 1).toUpperCase())}</div>
+      <div style="flex:1;min-width:0">
+        <div style="font-weight:800;text-transform:uppercase;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(user?.name || "")}</div>
+        <div class="muted small" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(user?.email || "")}</div>
+      </div>
+      <button type="button" class="logout" id="logout-btn">Sair</button>
+    </div>`;
+  $("#drawer").querySelectorAll("[data-go]").forEach((b) => b.addEventListener("click", () => go(b.getAttribute("data-go"))));
+  $("#logout-btn").addEventListener("click", () => logout(true));
+  $("#bottombar").innerHTML = `
+    ${BOTTOM.map((b) => `<button type="button" data-go="${b.id}" class="${screen === b.id ? "active" : ""}"><span class="ic" aria-hidden="true">${b.icon}</span>${b.label}</button>`).join("")}
+    <button type="button" id="more-btn" aria-label="Abrir menu completo"><span class="ic" aria-hidden="true">⋯</span>Mais</button>`;
+  $("#bottombar").querySelectorAll("[data-go]").forEach((b) => b.addEventListener("click", () => go(b.getAttribute("data-go"))));
+  $("#more-btn").addEventListener("click", () => { $("#drawer-wrap").hidden = false; });
+  $("#screen-title").textContent = TITLES[screen] || "WebHunter";
+}
+
+$("#drawer-btn").addEventListener("click", () => { $("#drawer-wrap").hidden = false; });
+$("#drawer-wrap").addEventListener("click", (e) => { if (e.target === e.currentTarget) e.currentTarget.hidden = true; });
+
+function showApp() {
+  $("#auth-screen").hidden = true;
+  $("#app-screen").hidden = false;
+  renderShell();
+  renderScreen();
+}
+
+// ---------- cartões de empresa / WhatsApp ----------
+
+const STATUS_LABELS = {
+  nao_contatado: "Não contatado",
+  contatado: "Contatado",
+  respondeu: "Respondeu",
+  interessado: "Interessado",
+  fechado: "Fechado",
+  descartado: "Descartado",
+};
+
+function fillTemplate(text, c) {
+  return String(text)
+    .replaceAll("{empresa}", c.name)
+    .replaceAll("{ramo}", c.segment || "seu ramo")
+    .replaceAll("{cidade}", c.city)
+    .replaceAll("[Nome da empresa]", c.name)
+    .replace(/\[Ramo[^\]]*\]/g, c.segment || "seu ramo");
+}
+
+function companyCard(c) {
+  const wa = c.phoneKind === "mobile"
+    ? `<button type="button" class="btn btn-wa" data-wa="${c.id}">Chamar no WhatsApp</button>`
+    : c.phoneKind === "landline"
+      ? `<a class="btn btn-ghost" href="tel:+${esc(String(c.phone).replace(/\D/g, ""))}">Telefone fixo — sem WhatsApp · Ligar ${esc(fmtPhone(c.phone))}</a>`
+      : `<button type="button" class="btn btn-ghost" disabled>Sem telefone cadastrado</button>`;
+  return `
+  <article class="card" data-card="${c.id}">
+    <div class="lead-head">
+      <p class="lead-name">${esc(c.name)}</p>
+      ${c.isReal ? '<span class="chip green">Empresa real</span>' : '<span class="chip">Importada</span>'}
+    </div>
+    <p class="small muted" style="margin:4px 0">${esc(c.segment)} · ${esc(c.city)}/${esc(c.state)}</p>
+    <p class="small" style="margin:2px 0">${esc(c.address)}</p>
+    <p class="small" style="margin:6px 0">
+      <span class="chip ${c.siteStatus === "sem site" ? "amber" : ""}">${esc(c.siteStatus)}</span>
+      <span class="chip">${esc(STATUS_LABELS[c.status] || c.status)}</span>
+      ${c.favorite ? '<span class="chip green">★ Favorito</span>' : ""}
+    </p>
+    ${c.phone ? `<p class="small" style="margin:2px 0">Telefone: <b>${esc(fmtPhone(c.phone))}</b>${c.phoneKind === "mobile" ? ' · <span class="muted">celular (provável WhatsApp)</span>' : ' · <span class="muted">telefone fixo</span>'}</p>` : ""}
+    ${c.website ? `<p class="small" style="margin:2px 0">Site atual: <a href="${esc(c.website)}" target="_blank" rel="noopener">${esc(c.website)}</a></p>` : ""}
+    <div style="margin-top:10px">${wa}</div>
+    <div class="row" style="margin-top:8px">
+      <select data-status="${c.id}" aria-label="Status do lead ${esc(c.name)}">
+        ${Object.entries(STATUS_LABELS).map(([v, l]) => `<option value="${v}" ${c.status === v ? "selected" : ""}>${l}</option>`).join("")}
+      </select>
+    </div>
+    <details style="margin-top:8px">
+      <summary class="small">Notas e telefone</summary>
+      <label>Nota sobre este lead</label>
+      <textarea data-notes="${c.id}" rows="2" maxlength="1000" placeholder="Ex.: pediu retorno na sexta">${esc(c.notes)}</textarea>
+      <button type="button" class="btn btn-navy small" data-save-notes="${c.id}">Salvar nota</button>
+      <label>WhatsApp real (se o número do cartão estiver errado)</label>
+      <input type="tel" data-phone="${c.id}" placeholder="31 99999-9999" value="">
+      <div class="row">
+        <button type="button" class="btn btn-navy small" data-save-phone="${c.id}">Salvar número</button>
+        <button type="button" class="btn btn-ghost small" data-fav="${c.id}">${c.favorite ? "Tirar dos favoritos" : "Marcar favorito"}</button>
+      </div>
+    </details>
+  </article>`;
+}
+
+function bindCompanyCards(companies, refresh) {
+  const byId = new Map(companies.map((c) => [c.id, c]));
+  root().querySelectorAll("[data-wa]").forEach((b) =>
+    b.addEventListener("click", () => openWhats(byId.get(Number(b.getAttribute("data-wa"))))),
+  );
+  root().querySelectorAll("[data-status]").forEach((sel) =>
+    sel.addEventListener("change", async () => {
+      try {
+        await post(`/api/leads/${sel.getAttribute("data-status")}`, { status: sel.value });
+        toast("Status atualizado.");
+        if (refresh) refresh();
+      } catch (e) { toast(e.message); }
+    }),
+  );
+  root().querySelectorAll("[data-save-notes]").forEach((b) =>
+    b.addEventListener("click", async () => {
+      const id = b.getAttribute("data-save-notes");
+      const ta = root().querySelector(`[data-notes="${id}"]`);
+      try { await post(`/api/leads/${id}`, { notes: ta.value }); toast("Nota salva."); } catch (e) { toast(e.message); }
+    }),
+  );
+  root().querySelectorAll("[data-save-phone]").forEach((b) =>
+    b.addEventListener("click", async () => {
+      const id = b.getAttribute("data-save-phone");
+      const input = root().querySelector(`[data-phone="${id}"]`);
+      try {
+        await post(`/api/leads/${id}`, { phone: input.value.trim() === "" ? null : input.value });
+        toast("Número salvo.");
+        if (refresh) refresh();
+      } catch (e) { toast(e.message); }
+    }),
+  );
+  root().querySelectorAll("[data-fav]").forEach((b) =>
+    b.addEventListener("click", async () => {
+      const id = Number(b.getAttribute("data-fav"));
+      const c = byId.get(id);
+      try {
+        await post(`/api/leads/${id}`, { favorite: !(c && c.favorite) });
+        if (refresh) refresh();
+      } catch (e) { toast(e.message); }
+    }),
+  );
+}
+
+async function openWhats(company) {
+  if (!company) return;
+  let templates = [];
+  try { templates = (await api("/api/templates")).templates; } catch { /* sem modelos */ }
+  const first = templates[0];
+  openModal(`
+    <h2 class="font-display" style="margin-top:0">Chamar ${esc(company.name)}</h2>
+    <p class="small muted">${esc(company.segment)} · ${esc(company.city)}/${esc(company.state)} · ${esc(fmtPhone(company.phone))}</p>
+    <label for="wa-template">Modelo de mensagem</label>
+    <select id="wa-template">
+      ${templates.map((t) => `<option value="${t.id}">${esc(t.title)}</option>`).join("")}
+      <option value="">Escrever a minha</option>
+    </select>
+    <label for="wa-message">Mensagem</label>
+    <textarea id="wa-message" rows="7" maxlength="2000">${esc(first ? fillTemplate(first.body, company) : "")}</textarea>
+    <p id="wa-error" class="error" role="alert" hidden></p>
+    <div class="row">
+      <button type="button" class="btn btn-ghost" data-close>Cancelar</button>
+      <button type="button" class="btn btn-wa" id="wa-send">Abrir o WhatsApp</button>
+    </div>
+    <p class="hint" style="margin-top:10px">Abre o WhatsApp da empresa com a mensagem pronta. Nada é enviado sozinho: você confere e aperta enviar lá.</p>
+  `);
+  const select = $("#wa-template");
+  const area = $("#wa-message");
+  select.addEventListener("change", () => {
+    const t = templates.find((x) => String(x.id) === select.value);
+    area.value = t ? fillTemplate(t.body, company) : "";
+  });
+  $("#wa-send").addEventListener("click", async () => {
+    const errEl = $("#wa-error");
+    try {
+      const data = await post("/api/send", { companyId: company.id, message: area.value });
+      closeModal();
+      window.open(data.waUrl, "_blank");
+      toast("Envio registrado. O lead virou Contatado.");
+      renderScreen();
+    } catch (e) {
+      errEl.textContent = e.message;
+      errEl.hidden = false;
+    }
+  });
+}
+
+// ---------- telas ----------
+
+function renderScreen() {
+  const el = root();
+  el.innerHTML = '<p class="muted">Carregando...</p>';
+  const screens = {
+    inicio: screenHome, buscar: screenSearch, leads: screenLeads, conversas: screenConversations,
+    historico: screenHistory, mensagens: screenTemplates, prompts: screenPrompts,
+    comousar: screenGuide, importar: screenImport, time: screenTeam, conta: screenAccount,
+    suporte: screenSupport, feedback: screenFeedback, admin: () => screenAdmin("visao"),
+    pagamentos: () => screenAdmin("pagamentos"),
+  };
+  (screens[screen] || screenHome)().catch((e) => {
+    el.innerHTML = `<p class="error" role="alert">${esc(e.message)}</p>`;
+  });
+}
+
+async function screenHome() {
+  const [d, mine] = await Promise.all([api("/api/dashboard"), api("/api/my-payment-requests")]);
+  const pending = mine.requests.find((r) => r.status === "pendente");
+  const rejected = mine.requests.find((r) => r.status === "recusado");
+  const planCard = d.plan === "active"
+    ? `<section class="card"><h2 class="font-display">Plano ${d.planTier === "ultra" ? "Ultra" : "Pro"} ativo</h2>
+       <p>Seu acesso completo está liberado${d.planMaterial ? ", incluindo o material Como vender sites com IA" : ""}${d.planExpiresAt ? `, válido até <b>${new Date(d.planExpiresAt).toLocaleDateString("pt-BR")}</b>` : ""}. Hoje restam <b>${Math.max(0, d.searchesRemainingToday)}</b> buscas e <b>${Math.max(0, d.sendsRemainingToday)}</b> envios do seu plano.</p></section>`
+    : `<section class="card"><h2 class="font-display">Teste grátis</h2>
+       <p>Restam <b>${Math.max(0, d.leadsRemaining)}</b> leads com WhatsApp e <b>${Math.max(0, d.messagesRemaining)}</b> mensagens no teste.</p>
+       <button type="button" class="btn btn-green" id="home-pix">Liberar acesso completo com Pix</button></section>`;
+  const paymentCard = pending
+    ? `<section class="card" style="border-color:var(--warn)"><h3 class="font-display" style="margin-bottom:4px">Pagamento aguardando confirmação</h3>
+       <p class="small">Seu pedido do plano ${pending.tier === "ultra" ? "Ultra" : "Pro"} (${brl(pending.totalCents / 100)}) foi enviado. O administrador confere o Pix no extrato do banco e libera seu acesso. Nada é liberado antes dessa confirmação.</p></section>`
+    : rejected
+      ? `<section class="card" style="border-color:var(--red)"><h3 class="font-display" style="margin-bottom:4px">Pagamento não confirmado</h3>
+       <p class="small">O administrador não encontrou o Pix do seu último pedido no extrato. Confira o pagamento e, se estiver tudo certo, envie um novo pedido na área do Pix.</p></section>`
+      : "";
+  root().innerHTML = `
+    ${planCard}
+    ${paymentCard}
+    <section class="card">
+      <h2 class="font-display">Seus resultados</h2>
+      <div class="grid2">
+        <div><div class="stat-num">${d.discoveredCount}</div><div class="stat-label">leads encontrados por você</div></div>
+        <div><div class="stat-num">${d.newLeads7d}</div><div class="stat-label">novos leads nos últimos 7 dias</div></div>
+        <div><div class="stat-num">${d.sentTotal}</div><div class="stat-label">mensagens enviadas</div></div>
+        <div><div class="stat-num">${d.sentToday}</div><div class="stat-label">mensagens hoje</div></div>
+      </div>
+      <p class="small muted" style="margin-bottom:0">Nenhuma mensagem saindo agora. Os envios são manuais, pelo seu WhatsApp.</p>
+    </section>
+    <section class="card">
+      <h2 class="font-display">Desempenho dos envios</h2>
+      <div class="grid2">
+        <div><div class="stat-num">${d.sentTotal}</div><div class="stat-label">enviadas</div></div>
+        <div><div class="stat-num">${d.responded}</div><div class="stat-label">responderam ou avançaram</div></div>
+        <div><div class="stat-num">${d.interested}</div><div class="stat-label">interessados</div></div>
+        <div><div class="stat-num">${d.closed}</div><div class="stat-label">fechados</div></div>
+      </div>
+    </section>
+    <section class="card">
+      <h2 class="font-display">Empresas reais no catálogo</h2>
+      <div class="grid2">
+        <div><div class="stat-num">${d.total}</div><div class="stat-label">empresas em ${d.cities.length} cidades</div></div>
+        <div><div class="stat-num">${d.withPhone}</div><div class="stat-label">com telefone real publicado</div></div>
+        <div><div class="stat-num">${d.noSite}</div><div class="stat-label">sem site</div></div>
+        <div><div class="stat-num">${d.weakSite}</div><div class="stat-label">com site fraco</div></div>
+      </div>
+    </section>
+    <section class="card">
+      <h2 class="font-display">Buscar por segmento</h2>
+      <div class="chips">
+        ${d.segments.map((s) => `<button type="button" class="chip-btn" data-seg="${esc(s.name)}">${esc(s.name)} · ${s.count}</button>`).join("")}
+      </div>
+    </section>`;
+  const pixBtn = $("#home-pix");
+  if (pixBtn) pixBtn.addEventListener("click", openPix);
+  root().querySelectorAll("[data-seg]").forEach((b) =>
+    b.addEventListener("click", () => go(`buscar:${b.getAttribute("data-seg")}`)),
+  );
+}
+
+async function screenSearch() {
+  const d = await api("/api/dashboard");
+  root().innerHTML = `
+    <section class="card">
+      <h2 class="font-display">Encontrar empresas</h2>
+      <label for="search-city">Cidade</label>
+      <select id="search-city">
+        <option value="">Todas as cidades</option>
+        ${d.cities.map((c) => `<option value="${esc(c.name)}|${esc(c.state)}">${esc(c.name)} (${esc(c.state)}) · ${c.count}</option>`).join("")}
+      </select>
+      <p style="font-weight:600;font-size:14px;margin:10px 0 6px">Segmentos</p>
+      <div class="chips" id="search-segments">
+        ${d.segments.map((s) => `<button type="button" class="chip-btn ${segmentParam === s.name ? "on" : ""}" data-seg="${esc(s.name)}" aria-pressed="${segmentParam === s.name}">${esc(s.name)} · ${s.count}</button>`).join("")}
+      </div>
+      <button type="button" class="btn btn-green" id="search-btn" style="margin-top:16px">Buscar 10 contatos</button>
+      <p class="hint" style="margin-top:8px">A busca revela empresas reais do catálogo que você ainda não encontrou. No teste grátis, o total de leads revelados é 10.</p>
+      <div id="search-progress" hidden>
+        <p id="search-progress-text" style="font-weight:700">Procurando seus contatos 0 de 10</p>
+        <div class="progress"><div id="search-bar" style="width:0%"></div></div>
+        <button type="button" class="btn btn-ghost" id="search-stop" style="margin-top:10px">Parar busca</button>
+      </div>
+      <p id="search-error" class="error" role="alert" hidden></p>
+    </section>
+    <div id="search-results" style="margin-top:12px"></div>`;
+  const chosen = new Set(segmentParam ? [segmentParam] : []);
+  root().querySelectorAll("#search-segments [data-seg]").forEach((b) =>
+    b.addEventListener("click", () => {
+      const name = b.getAttribute("data-seg");
+      if (chosen.has(name)) { chosen.delete(name); b.classList.remove("on"); b.setAttribute("aria-pressed", "false"); }
+      else { chosen.add(name); b.classList.add("on"); b.setAttribute("aria-pressed", "true"); }
+    }),
+  );
+  $("#search-btn").addEventListener("click", async () => {
+    const errEl = $("#search-error");
+    errEl.hidden = true;
+    const cityVal = $("#search-city").value;
+    const [city, state] = cityVal ? cityVal.split("|") : ["", ""];
+    const progress = $("#search-progress");
+    const bar = $("#search-bar");
+    const text = $("#search-progress-text");
+    const btn = $("#search-btn");
+    progress.hidden = false;
+    btn.disabled = true;
+    let step = 0;
+    let stopped = false;
+    $("#search-stop").addEventListener("click", () => { stopped = true; }, { once: true });
+    const timer = setInterval(() => {
+      if (step < 10) { step++; text.textContent = `Procurando seus contatos ${step} de 10`; bar.style.width = `${step * 10}%`; }
+    }, 180);
+    try {
+      const data = await post("/api/search", { city, state, segments: [...chosen], limit: 10 });
+      while (step < data.found.length && !stopped) {
+        step++;
+        text.textContent = `Procurando seus contatos ${step} de 10`;
+        bar.style.width = `${step * 10}%`;
+        await new Promise((r) => setTimeout(r, 120));
+      }
+      clearInterval(timer);
+      progress.hidden = true;
+      const box = $("#search-results");
+      if (data.found.length === 0) {
+        box.innerHTML = `<section class="card"><p style="margin:0">${data.cappedByTrial
+          ? "Seus 10 leads do teste grátis já foram revelados. Libere o acesso completo com Pix para continuar buscando."
+          : "Nenhuma empresa nova com esses filtros. Tente outra cidade ou segmento."}</p></section>`;
+      } else {
+        box.innerHTML = `
+          <p style="font-weight:700">${data.found.length} empresa(s) encontrada(s) · total de leads revelados: ${data.totalDiscovered}${data.cappedByTrial ? " · o teste grátis limita o total a 10 leads" : ""}${typeof data.searchesRemainingToday === "number" && data.searchesRemainingToday >= 0 ? ` · restam ${data.searchesRemainingToday} buscas hoje no seu plano` : ""}</p>
+          ${data.found.map(companyCard).join("")}`;
+        bindCompanyCards(data.found, () => screenSearch());
+      }
+    } catch (e) {
+      clearInterval(timer);
+      progress.hidden = true;
+      errEl.textContent = e.message;
+      errEl.hidden = false;
+    } finally {
+      btn.disabled = false;
+    }
+  });
+}
+
+async function leadsScreen({ onlyDiscovered, title }) {
+  const data = await api("/api/companies");
+  let companies = data.companies;
+  if (onlyDiscovered) companies = companies.filter((c) => c.discovered);
+  const cities = [...new Map(companies.map((c) => [`${c.city}|${c.state}`, c])).values()];
+  const segments = [...new Set(companies.map((c) => c.segment))].sort();
+  root().innerHTML = `
+    <section class="card">
+      <label for="lead-q">Buscar por nome, endereço ou segmento</label>
+      <input type="text" id="lead-q" maxlength="120" placeholder="Ex.: desentupidora">
+      <div class="grid2">
+        <div><label for="lead-city">Cidade</label>
+          <select id="lead-city"><option value="">Todas</option>${cities.map((c) => `<option value="${esc(c.city)}|${esc(c.state)}">${esc(c.city)} (${esc(c.state)})</option>`).join("")}</select></div>
+        <div><label for="lead-seg">Segmento</label>
+          <select id="lead-seg"><option value="">Todos</option>${segments.map((s) => `<option value="${esc(s)}">${esc(s)}</option>`).join("")}</select></div>
+        <div><label for="lead-site">Situação do site</label>
+          <select id="lead-site"><option value="">Todas</option><option>sem site</option><option>site fraco</option><option>site próprio</option></select></div>
+        <div><label for="lead-status">Status</label>
+          <select id="lead-status"><option value="">Todos</option>${Object.entries(STATUS_LABELS).map(([v, l]) => `<option value="${v}">${l}</option>`).join("")}</select></div>
+      </div>
+      <label class="check-row"><input type="checkbox" id="lead-phone"> <span>Só com telefone</span></label>
+      <label class="check-row"><input type="checkbox" id="lead-fav"> <span>Só favoritos</span></label>
+      <label class="check-row"><input type="checkbox" id="lead-mine"> <span>Só as que eu importei</span></label>
+    </section>
+    <p id="lead-count" style="font-weight:700;margin:14px 0 10px"></p>
+    <div id="lead-list"></div>`;
+  function apply() {
+    const q = $("#lead-q").value.trim().toLowerCase();
+    const [city, state] = $("#lead-city").value ? $("#lead-city").value.split("|") : ["", ""];
+    const seg = $("#lead-seg").value;
+    const site = $("#lead-site").value;
+    const st = $("#lead-status").value;
+    let list = companies;
+    if (q) list = list.filter((c) => c.name.toLowerCase().includes(q) || c.address.toLowerCase().includes(q) || c.segment.toLowerCase().includes(q));
+    if (city) list = list.filter((c) => c.city === city && c.state === state);
+    if (seg) list = list.filter((c) => c.segment === seg);
+    if (site) list = list.filter((c) => c.siteStatus === site);
+    if (st) list = list.filter((c) => c.status === st);
+    if ($("#lead-phone").checked) list = list.filter((c) => c.phone);
+    if ($("#lead-fav").checked) list = list.filter((c) => c.favorite);
+    if ($("#lead-mine").checked) list = list.filter((c) => !c.isReal);
+    $("#lead-count").textContent = `${list.length} empresa(s)`;
+    $("#lead-list").innerHTML = list.length
+      ? list.map(companyCard).join("")
+      : `<section class="card"><p style="margin:0">${onlyDiscovered ? "Você ainda não encontrou nenhum lead. Vá em Buscar leads e revele suas primeiras empresas." : "Nenhuma empresa com esses filtros."}</p></section>`;
+    bindCompanyCards(list, () => leadsScreen({ onlyDiscovered, title }));
+  }
+  ["lead-q", "lead-city", "lead-seg", "lead-site", "lead-status", "lead-phone", "lead-fav", "lead-mine"].forEach((id) => {
+    $(`#${id}`).addEventListener("input", apply);
+    $(`#${id}`).addEventListener("change", apply);
+  });
+  apply();
+}
+
+function screenLeads() { return leadsScreen({ onlyDiscovered: true, title: "Meus leads" }); }
+function screenConversations() { return leadsScreen({ onlyDiscovered: false, title: "Conversas" }); }
+
+async function screenHistory() {
+  const data = await api("/api/history");
+  root().innerHTML = data.entries.length
+    ? data.entries.map((e) => `
+      <article class="card">
+        <p class="lead-name">${esc(e.companyName)}</p>
+        <p class="small muted" style="margin:4px 0">${esc(fmtPhone(e.phone))} · ${esc(fmtDate(e.createdAt))}</p>
+        <p class="small" style="white-space:pre-wrap;margin:6px 0 0">${esc(e.message)}</p>
+      </article>`).join("")
+    : `<section class="card"><p style="margin:0">Nenhum envio ainda. Quando você chamar uma empresa no WhatsApp, o envio aparece aqui.</p></section>`;
+}
+
+async function screenTemplates() {
+  const data = await api("/api/templates");
+  root().innerHTML = `
+    <p class="muted small" style="margin-top:0">Use {empresa}, {ramo} e {cidade}: eles viram os dados reais do lead na hora de enviar. Textos escritos como pessoa de verdade, sem cara de robô.</p>
+    <div id="tpl-list">
+      ${data.templates.map((t) => `
+        <article class="card">
+          <h3 class="font-display" style="margin-bottom:6px">${esc(t.title)}</h3>
+          <p class="small" style="white-space:pre-wrap;margin:0">${esc(t.body)}</p>
+          <div class="row" style="margin-top:10px">
+            <button type="button" class="btn btn-navy small" data-copy="${t.id}">Copiar</button>
+            <button type="button" class="btn btn-ghost small" data-edit="${t.id}">Editar</button>
+            <button type="button" class="btn btn-danger small" data-del="${t.id}">Apagar</button>
+          </div>
+        </article>`).join("")}
+    </div>
+    <section class="card">
+      <h3 class="font-display">Novo modelo</h3>
+      <form id="tpl-form">
+        <label for="tpl-title">Título</label>
+        <input type="text" id="tpl-title" maxlength="80" placeholder="Ex.: Primeiro contato">
+        <label for="tpl-body">Texto da mensagem</label>
+        <textarea id="tpl-body" rows="5" maxlength="2000" placeholder="Olá, tudo bem? Vi a {empresa}..."></textarea>
+        <p id="tpl-error" class="error" role="alert" hidden></p>
+        <button type="submit" class="btn btn-green">Salvar modelo</button>
+      </form>
+    </section>`;
+  const byId = new Map(data.templates.map((t) => [t.id, t]));
+  root().querySelectorAll("[data-copy]").forEach((b) =>
+    b.addEventListener("click", async () => {
+      const t = byId.get(Number(b.getAttribute("data-copy")));
+      try { await navigator.clipboard.writeText(t.body); toast("Modelo copiado."); }
+      catch { toast("Não foi possível copiar automaticamente."); }
+    }),
+  );
+  root().querySelectorAll("[data-edit]").forEach((b) =>
+    b.addEventListener("click", () => {
+      const t = byId.get(Number(b.getAttribute("data-edit")));
+      $("#tpl-title").value = t.title;
+      $("#tpl-body").value = t.body;
+      $("#tpl-form").dataset.editId = String(t.id);
+      $("#tpl-title").focus();
+    }),
+  );
+  root().querySelectorAll("[data-del]").forEach((b) =>
+    b.addEventListener("click", async () => {
+      try { await post(`/api/templates/${b.getAttribute("data-del")}/delete`); screenTemplates(); }
+      catch (e) { toast(e.message); }
+    }),
+  );
+  $("#tpl-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const errEl = $("#tpl-error");
+    try {
+      const id = e.target.dataset.editId ? Number(e.target.dataset.editId) : undefined;
+      await post("/api/templates", { id, title: $("#tpl-title").value, body: $("#tpl-body").value });
+      toast("Modelo salvo.");
+      screenTemplates();
+    } catch (e2) { errEl.textContent = e2.message; errEl.hidden = false; }
+  });
+}
+
+const SITE_PROMPTS = [
+  {
+    title: "Site completo para empresa sem site",
+    body: "Crie um site moderno e rápido para a empresa {empresa}, do segmento {segmento}, localizada em {cidade}/{uf}. O site precisa ter: página inicial com chamada clara, seção de serviços, galeria de fotos, depoimentos de clientes, botão de WhatsApp bem visível em todas as páginas, endereço com mapa e formulário de contato. Use cores profissionais, carregamento rápido no celular e textos em português voltados para clientes da região.",
+  },
+  {
+    title: "Página simples de apresentação",
+    body: "Crie uma página única de apresentação para {empresa} ({segmento}, {cidade}/{uf}) com: nome da empresa em destaque, o que ela faz, lista de serviços, fotos, avaliações de clientes, endereço, horário de funcionamento e um botão grande de WhatsApp para pedir orçamento. Design limpo, pensado primeiro para celular.",
+  },
+  {
+    title: "Refazer um site fraco",
+    body: "Recrie do zero o site da empresa {empresa} ({segmento}, {cidade}/{uf}), que hoje tem um site fraco e desatualizado. Nova versão: visual profissional, textos claros, carregamento rápido, botão de WhatsApp fixo, seção de serviços detalhada, depoimentos e área de contato com mapa. Otimize para aparecer no Google quando alguém procurar pelo segmento na cidade.",
+  },
+];
+
+async function screenPrompts() {
+  root().innerHTML = `
+    <p class="muted small" style="margin-top:0">Prompts prontos para gerar o site do cliente depois que ele responder. Troque os campos entre chaves pelos dados da empresa.</p>
+    ${SITE_PROMPTS.map((p, i) => `
+      <article class="card">
+        <h3 class="font-display" style="margin-bottom:6px">${esc(p.title)}</h3>
+        <p class="small" style="margin:0">${esc(p.body)}</p>
+        <button type="button" class="btn btn-navy small" data-prompt="${i}" style="margin-top:10px">Copiar prompt</button>
+      </article>`).join("")}`;
+  root().querySelectorAll("[data-prompt]").forEach((b) =>
+    b.addEventListener("click", async () => {
+      try { await navigator.clipboard.writeText(SITE_PROMPTS[Number(b.getAttribute("data-prompt"))].body); toast("Prompt copiado."); }
+      catch { toast("Não foi possível copiar automaticamente."); }
+    }),
+  );
+}
+
+const GUIDE_STEPS = [
+  { title: "Busque empresas", text: "Em Buscar, filtre por cidade, segmento e situação do site. Deixe Sem site e Site fraco para focar em quem precisa de um site novo." },
+  { title: "Chame no WhatsApp", text: "Toque em Chamar no WhatsApp no cartão da empresa. Abre o WhatsApp real dela com sua mensagem pronta, escrita como pessoa de verdade." },
+  { title: "Acompanhe o status", text: "Depois do envio o lead vira Contatado sozinho. Atualize para Respondeu, Interessado ou Fechado conforme a conversa andar, direto no cartão." },
+  { title: "Feche e entregue", text: "Quando fechar, use os Prompts de sites para gerar o site do cliente e marque o lead como Fechado." },
+];
+
+async function screenGuide() {
+  const key = `webhunter-guide-${user.id}`;
+  let done = [];
+  try { done = JSON.parse(localStorage.getItem(key) || "[]"); } catch { done = []; }
+  root().innerHTML = `
+    <p class="muted small" style="margin-top:0">O caminho do WebHunter em 4 passos. Marque os que você já fez.</p>
+    ${GUIDE_STEPS.map((s, i) => `
+      <section class="card">
+        <label class="check-row" style="margin:0">
+          <input type="checkbox" data-step="${i}" ${done.includes(i) ? "checked" : ""}>
+          <span><b>${i + 1}. ${esc(s.title)}</b><br><span class="small">${esc(s.text)}</span></span>
+        </label>
+      </section>`).join("")}`;
+  root().querySelectorAll("[data-step]").forEach((cb) =>
+    cb.addEventListener("change", () => {
+      const i = Number(cb.getAttribute("data-step"));
+      const set = new Set(done);
+      if (cb.checked) set.add(i); else set.delete(i);
+      done = [...set];
+      localStorage.setItem(key, JSON.stringify(done));
+    }),
+  );
+}
+
+async function screenImport() {
+  root().innerHTML = `
+    <section class="card">
+      <h2 class="font-display">Importar planilha (CSV)</h2>
+      <p class="small">Colunas aceitas: nome;segmento;endereco;telefone;site;situacao;cidade;uf (a primeira linha pode ser o cabeçalho). As empresas importadas ficam só na sua conta.</p>
+      <label for="csv-file">Escolher arquivo CSV</label>
+      <input type="file" id="csv-file" accept=".csv,text/csv">
+      <p id="import-msg" class="small" role="status"></p>
+    </section>`;
+  $("#csv-file").addEventListener("change", async (e) => {
+    const file = e.target.files[0];
+    const msg = $("#import-msg");
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const lines = text.split(/\r?\n/).filter((l) => l.trim());
+      const rows = [];
+      for (const [idx, line] of lines.entries()) {
+        const parts = line.split(/[;,\t]/).map((p) => p.trim());
+        if (idx === 0 && /nome/i.test(parts[0] || "")) continue;
+        if (!parts[0]) continue;
+        rows.push({
+          name: parts[0] || "", segment: parts[1] || "", address: parts[2] || "",
+          phone: parts[3] || "", website: parts[4] || "", siteStatus: parts[5] || "sem site",
+          city: parts[6] || "", state: parts[7] || "",
+        });
+      }
+      if (rows.length === 0) { msg.textContent = "Nenhuma linha válida no arquivo."; return; }
+      const data = await post("/api/import", { rows });
+      msg.textContent = `${data.imported} empresa(s) importada(s)${data.skipped ? `, ${data.skipped} ignorada(s) por telefone inválido ou nome vazio` : ""}. Veja em Conversas ou Meus leads.`;
+    } catch (e2) {
+      msg.textContent = e2.message;
+    }
+  });
+}
+
+async function screenTeam() {
+  const data = await api("/api/team");
+  root().innerHTML = `
+    <div id="team-list">
+      ${data.members.length ? data.members.map((m) => `
+        <article class="card">
+          <p class="lead-name">${esc(m.name)}</p>
+          <p class="small muted" style="margin:4px 0">${esc(m.role)}${m.email ? ` · ${esc(m.email)}` : ""}</p>
+          <button type="button" class="btn btn-danger small" data-remove="${m.id}">Remover</button>
+        </article>`).join("") : `<section class="card"><p style="margin:0">Nenhum membro ainda. Adicione quem trabalha com você.</p></section>`}
+    </div>
+    <section class="card">
+      <h3 class="font-display">Adicionar membro</h3>
+      <form id="team-form">
+        <label for="team-name">Nome</label>
+        <input type="text" id="team-name" maxlength="80" placeholder="Nome da pessoa">
+        <label for="team-email">E-mail (opcional)</label>
+        <input type="email" id="team-email" maxlength="120" placeholder="pessoa@empresa.com.br">
+        <label for="team-role">Função</label>
+        <input type="text" id="team-role" maxlength="40" value="Vendedor">
+        <p id="team-error" class="error" role="alert" hidden></p>
+        <button type="submit" class="btn btn-green">Adicionar</button>
+      </form>
+    </section>`;
+  root().querySelectorAll("[data-remove]").forEach((b) =>
+    b.addEventListener("click", async () => {
+      try { await post(`/api/team/${b.getAttribute("data-remove")}/delete`); screenTeam(); }
+      catch (e) { toast(e.message); }
+    }),
+  );
+  $("#team-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const errEl = $("#team-error");
+    try {
+      await post("/api/team", { name: $("#team-name").value, email: $("#team-email").value, role: $("#team-role").value });
+      screenTeam();
+    } catch (e2) { errEl.textContent = e2.message; errEl.hidden = false; }
+  });
+}
+
+function maskCpfCnpj(value) {
+  const d = String(value).replace(/\D/g, "").slice(0, 14);
+  if (d.length <= 11) {
+    return d.replace(/(\d{3})(\d)/, "$1.$2").replace(/(\d{3})(\d)/, "$1.$2").replace(/(\d{3})(\d{1,2})$/, "$1-$2");
+  }
+  return d.replace(/^(\d{2})(\d)/, "$1.$2").replace(/^(\d{2})\.(\d{3})(\d)/, "$1.$2.$3").replace(/\.(\d{3})(\d)/, ".$1/$2").replace(/(\d{4})(\d{1,2})$/, "$1-$2");
+}
+function maskCelular(value) {
+  const d = String(value).replace(/\D/g, "").slice(0, 11);
+  if (d.length === 0) return "";
+  if (d.length <= 2) return `(${d}`;
+  if (d.length <= 6) return `(${d.slice(0, 2)}) ${d.slice(2)}`;
+  if (d.length <= 10) return `(${d.slice(0, 2)}) ${d.slice(2, 6)}-${d.slice(6)}`;
+  return `(${d.slice(0, 2)}) ${d.slice(2, 7)}-${d.slice(7)}`;
+}
+
+const PLAN_PRICES = { pro: 19.9, ultra: 34.9 };
+const MATERIAL_PRICE = 10;
+
+async function openPix() {
+  const [settings, dash] = await Promise.all([api("/api/settings"), api("/api/dashboard")]);
+  let tier = "pro";
+  let material = false;
+  let step = "planos";
+  const pixKey = (settings.pixKey || "").trim();
+  const waDigits = (settings.supportWhatsapp || "").replace(/\D/g, "");
+  const benefits = () => [
+    tier === "ultra" ? "Até 700 leads com WhatsApp por dia" : "Até 350 leads com WhatsApp por dia",
+    "Até 200 envios de WhatsApp por dia",
+    "Conversas e respostas no próprio app",
+    "Lista de bloqueio e descadastro automáticos",
+  ];
+  const total = () => PLAN_PRICES[tier] + (material ? MATERIAL_PRICE : 0);
+
+  function render() {
+    const planName = tier === "ultra" ? "Ultra" : "Pro";
+    let inner = "";
+    if (step === "planos") {
+      inner = `
+        <h2 class="font-display" style="margin-top:0">Escolha o plano · 30 dias</h2>
+        <button type="button" class="plan ${tier === "pro" ? "on" : ""}" data-tier="pro">
+          <b>Pro</b><span class="price">${brl(PLAN_PRICES.pro)}</span>
+          <span class="small">350 buscas por dia · 200 envios por dia</span>
+        </button>
+        <button type="button" class="plan ${tier === "ultra" ? "on" : ""}" data-tier="ultra">
+          <b>Ultra</b> <span class="chip green">Recomendado</span><span class="price">${brl(PLAN_PRICES.ultra)}</span>
+          <span class="small">700 buscas por dia · 200 envios por dia</span>
+        </button>
+        <p class="small muted">O Pro e o Ultra incluem a aba Prompts de sites, com todos os prompts liberados (na versão do navegador).</p>
+        <p class="small muted">Pagamento único por Pix. Nada renova sozinho.</p>
+        <div class="material-box">
+          <label class="check-row" style="margin:0">
+            <input type="checkbox" id="pix-material" ${material ? "checked" : ""}>
+            <span><b>Quero também o material Como vender sites com IA por + ${brl(MATERIAL_PRICE)}</b><br>
+            <span class="small">O que pedir para a IA, o que falar com o cliente e como colocar o site no ar.</span></span>
+          </label>
+        </div>
+        <p style="font-weight:800;font-size:18px">Total no Pix: ${brl(total())}</p>
+        <div class="row">
+          <button type="button" class="btn btn-ghost" data-close>Fechar</button>
+          <button type="button" class="btn btn-green" id="pix-continue">Continuar</button>
+        </div>`;
+    } else if (step === "pagamento") {
+      inner = `
+        <h2 class="font-display" style="margin-top:0">Pagamento</h2>
+        ${dash.leadsRemaining >= 0 ? `<div class="card" style="border-color:#fbbf24"><h3 class="font-display" style="margin:0 0 4px">Teste grátis</h3><p class="small" style="margin:0">Restam ${dash.leadsRemaining} leads com WhatsApp e ${dash.messagesRemaining} mensagens no teste.</p></div>` : ""}
+        <form id="pix-form" style="margin-top:12px">
+          <label for="pix-name">Nome completo</label>
+          <input type="text" id="pix-name" maxlength="80" value="${esc(user.name)}">
+          <label for="pix-doc">CPF ou CNPJ</label>
+          <input type="text" id="pix-doc" inputmode="numeric" placeholder="000.000.000-00">
+          <p class="hint">Exigido pelo Pix. Não fica guardado.</p>
+          <label for="pix-phone">Celular</label>
+          <input type="tel" id="pix-phone" inputmode="tel" placeholder="(31) 99999-9999">
+          <p id="pix-form-error" class="error" role="alert" hidden></p>
+          <div class="row">
+            <button type="button" class="btn btn-ghost" id="pix-back">Voltar</button>
+            <button type="submit" class="btn btn-green">Gerar Pix de ${brl(total())}</button>
+          </div>
+        </form>
+        <div class="card" style="margin-top:12px">
+          <h3 class="font-display" style="margin:0 0 6px">Plano ${planName}</h3>
+          <ul class="small" style="margin:0;padding-left:18px">${benefits().map((b) => `<li>${esc(b)}</li>`).join("")}</ul>
+        </div>
+        <div class="card">
+          <h3 class="font-display" style="margin:0 0 6px">Garantia de 7 dias</h3>
+          <p class="small" style="margin:0">Se não for para você, devolvemos 100% do valor em até 48 h. Sem perguntas difíceis.</p>
+        </div>`;
+    } else {
+      inner = `
+        <h2 class="font-display" style="margin-top:0">Pagamento por Pix</h2>
+        <p>Plano <b>${planName}</b>${material ? " + material Como vender sites com IA" : ""} · Total: <b>${brl(total())}</b></p>
+        ${pixKey ? `
+          <p style="font-weight:600;font-size:14px;margin-bottom:4px">Chave Pix</p>
+          <p><code class="k" style="font-size:16px">${esc(pixKey)}</code></p>
+          <button type="button" class="btn btn-navy" id="pix-copy">Copiar chave Pix</button>
+          <p class="small muted">Pague no aplicativo do seu banco usando essa chave e o valor exato de ${brl(total())}.</p>`
+        : `<p class="small">A chave Pix ainda não foi configurada. ${waDigits ? `Fale com o suporte no WhatsApp para receber a chave: <a href="https://wa.me/${waDigits}" target="_blank" rel="noopener">chamar o suporte</a>.` : "Fale com o suporte para receber a chave."}</p>`}
+        <p id="pix-error" class="error" role="alert" hidden></p>
+        <p id="pix-done" class="ok-msg" hidden>Pedido enviado. O administrador confere o Pix no extrato do banco dele (nome, valor e horário) e libera seu acesso. Você vê o aviso aqui no Início.</p>
+        <div class="row" style="margin-top:12px">
+          <button type="button" class="btn btn-ghost" id="pix-back2">Voltar</button>
+          <button type="button" class="btn btn-green" id="pix-paid">Já paguei</button>
+        </div>
+        <details style="margin-top:14px">
+          <summary class="small">Como o pagamento é processado</summary>
+          <p class="small">Você paga por Pix direto para a chave acima. Depois de tocar em Já paguei, o pedido vai para o administrador, que confere nome, valor e horário no extrato do próprio banco. Só depois dessa confirmação o plano é liberado. Nenhuma liberação é automática.</p>
+        </details>
+        ${waDigits ? `<p class="small" style="margin-top:10px">Dúvidas? <a href="https://wa.me/${waDigits}" target="_blank" rel="noopener">Fale com o suporte no WhatsApp</a>.</p>` : ""}`;
+    }
+    openModal(`<div>${inner}</div>`);
+    bind();
+  }
+
+  function bind() {
+    document.querySelectorAll("[data-tier]").forEach((b) =>
+      b.addEventListener("click", () => { tier = b.getAttribute("data-tier"); render(); }),
+    );
+    const mat = $("#pix-material");
+    if (mat) mat.addEventListener("change", () => { material = mat.checked; render(); });
+    const cont = $("#pix-continue");
+    if (cont) cont.addEventListener("click", () => { step = "pagamento"; render(); });
+    const back = $("#pix-back");
+    if (back) back.addEventListener("click", () => { step = "planos"; render(); });
+    const back2 = $("#pix-back2");
+    if (back2) back2.addEventListener("click", () => { step = "pagamento"; render(); });
+    const form = $("#pix-form");
+    if (form) {
+      const doc = $("#pix-doc");
+      const phone = $("#pix-phone");
+      doc.addEventListener("input", () => { doc.value = maskCpfCnpj(doc.value); });
+      phone.addEventListener("input", () => { phone.value = maskCelular(phone.value); });
+      form.addEventListener("submit", (e) => {
+        e.preventDefault();
+        const errEl = $("#pix-form-error");
+        const fail = (m) => { errEl.textContent = m; errEl.hidden = false; };
+        // O CPF ou CNPJ fica só neste formulário: nunca é enviado ao servidor.
+        if ($("#pix-name").value.trim().length < 2) return fail("Escreva seu nome completo para gerar o Pix.");
+        const docDigits = doc.value.replace(/\D/g, "");
+        if (docDigits.length !== 11 && docDigits.length !== 14) return fail("Confira o CPF ou CNPJ: são 11 dígitos (CPF) ou 14 dígitos (CNPJ).");
+        const phoneDigits = phone.value.replace(/\D/g, "");
+        if (phoneDigits.length !== 10 && phoneDigits.length !== 11) return fail("Confira o celular: use DDD + número, por exemplo (31) 99999-9999.");
+        form.dataset.payerName = $("#pix-name").value.trim();
+        form.dataset.payerPhone = phone.value;
+        step = "pix";
+        render();
+        $("#modal-root").dataset.payerName = form.dataset.payerName;
+        $("#modal-root").dataset.payerPhone = form.dataset.payerPhone;
+      });
+    }
+    const copy = $("#pix-copy");
+    if (copy) copy.addEventListener("click", async () => {
+      try { await navigator.clipboard.writeText(pixKey); toast("Chave Pix copiada."); }
+      catch { toast("Não foi possível copiar. Selecione a chave e copie manualmente."); }
+    });
+    const paid = $("#pix-paid");
+    if (paid) paid.addEventListener("click", async () => {
+      const errEl = $("#pix-error");
+      try {
+        paid.disabled = true;
+        await post("/api/payment-requests", {
+          tier, material,
+          payerName: $("#modal-root").dataset.payerName || user.name,
+          payerPhone: $("#modal-root").dataset.payerPhone || "",
+        });
+        $("#pix-done").hidden = false;
+        paid.hidden = true;
+        toast("Pedido de liberação enviado.");
+      } catch (e) {
+        paid.disabled = false;
+        errEl.textContent = e.message;
+        errEl.hidden = false;
+      }
+    });
+  }
+
+  render();
+}
+
+async function screenAccount() {
+  const [me, settings] = await Promise.all([api("/api/me"), api("/api/settings")]);
+  root().innerHTML = `
+    <section class="card">
+      <h2 class="font-display">Sua conta</h2>
+      <p style="margin:4px 0"><b>${esc(me.user.name)}</b></p>
+      <p class="small muted" style="margin:2px 0">${esc(me.user.email)}</p>
+      <p class="small" style="margin:6px 0">
+        <span class="chip ${me.user.plan === "active" ? "green" : "amber"}">${me.user.plan === "active" ? `Plano ${me.user.planTier === "ultra" ? "Ultra" : "Pro"} ativo` : "Teste grátis"}</span>
+        ${me.user.isAdmin ? '<span class="chip green">Administrador</span>' : ""}
+      </p>
+      ${me.user.plan === "active" && me.user.planExpiresAt ? `<p class="small muted">Plano válido até ${esc(fmtDate(me.user.planExpiresAt))}. Vencido o prazo, a conta volta ao teste grátis até renovar.</p>` : ""}
+      <p class="small muted">Conta criada em ${esc(fmtDate(me.user.createdAt))} · esta sessão vale até ${esc(fmtDate(me.sessionExpiresAt))}</p>
+      ${me.user.plan !== "active" ? '<button type="button" class="btn btn-green" id="acc-pix">Liberar acesso completo com Pix</button>' : ""}
+    </section>
+    <section class="card">
+      <h2 class="font-display">Configurações</h2>
+      <form id="settings-form">
+        <label for="set-business">Nome do seu negócio</label>
+        <input type="text" id="set-business" maxlength="80" value="${esc(settings.businessName)}" placeholder="Ex.: Minha Agência">
+        <label for="set-email">E-mail de suporte exibido no app</label>
+        <input type="email" id="set-email" maxlength="120" value="${esc(settings.supportEmail)}" placeholder="suporte@suaempresa.com.br">
+        <label for="set-wa">WhatsApp de suporte</label>
+        <input type="tel" id="set-wa" maxlength="30" value="${esc(settings.supportWhatsapp ? fmtPhone(settings.supportWhatsapp) : "")}" placeholder="31 99999-9999">
+        <label for="set-pix">Sua chave Pix</label>
+        <input type="text" id="set-pix" maxlength="140" value="${esc(settings.pixKey)}" placeholder="CPF, e-mail, celular ou chave aleatória">
+        <p class="hint">É a chave que aparece na tela de pagamento para seus clientes pagarem o plano. Enquanto estiver vazia, nenhuma chave é mostrada.</p>
+        <p id="set-msg" class="small" role="status"></p>
+        <button type="submit" class="btn btn-green">Salvar configurações</button>
+      </form>
+    </section>
+    <section class="card">
+      <h2 class="font-display">Segurança da conta</h2>
+      <form id="password-form">
+        <label for="pw-current">Senha atual</label>
+        <input type="password" id="pw-current" autocomplete="current-password" maxlength="72">
+        <label for="pw-new">Nova senha</label>
+        <input type="password" id="pw-new" autocomplete="new-password" maxlength="72">
+        <p class="hint">Pelo menos 8 caracteres, com letras e números. Ao trocar, todos os outros aparelhos são desconectados.</p>
+        <p id="pw-msg" class="small" role="status"></p>
+        <button type="submit" class="btn btn-navy">Trocar senha</button>
+      </form>
+      <hr style="border:0;border-top:1px solid var(--border);margin:16px 0">
+      <p class="small">Perdeu o celular ou desconfia que alguém entrou na sua conta? Encerre todas as sessões de uma vez.</p>
+      <button type="button" class="btn btn-danger" id="logout-all-btn">Sair de todos os aparelhos</button>
+    </section>
+    <section class="card">
+      <button type="button" class="btn btn-ghost" id="acc-logout">Sair desta conta</button>
+    </section>`;
+  const pixBtn = $("#acc-pix");
+  if (pixBtn) pixBtn.addEventListener("click", openPix);
+  $("#acc-logout").addEventListener("click", () => logout(true));
+  $("#settings-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const msg = $("#set-msg");
+    try {
+      await post("/api/settings", {
+        businessName: $("#set-business").value,
+        supportEmail: $("#set-email").value,
+        supportWhatsapp: $("#set-wa").value,
+        pixKey: $("#set-pix").value,
+      });
+      msg.innerHTML = '<span class="ok-msg">Configurações salvas.</span>';
+    } catch (e2) { msg.innerHTML = `<span class="error">${esc(e2.message)}</span>`; }
+  });
+  $("#password-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const msg = $("#pw-msg");
+    try {
+      await post("/api/change-password", { currentPassword: $("#pw-current").value, newPassword: $("#pw-new").value });
+      msg.innerHTML = '<span class="ok-msg">Senha trocada. Os outros aparelhos foram desconectados.</span>';
+      $("#pw-current").value = "";
+      $("#pw-new").value = "";
+    } catch (e2) { msg.innerHTML = `<span class="error">${esc(e2.message)}</span>`; }
+  });
+  const allBtn = $("#logout-all-btn");
+  allBtn.addEventListener("click", async () => {
+    if (allBtn.dataset.confirm !== "1") {
+      allBtn.dataset.confirm = "1";
+      allBtn.textContent = "Tem certeza? Toque de novo para sair de todos";
+      return;
+    }
+    try { await post("/api/logout-all"); logout(false); }
+    catch (e) { toast(e.message); }
+  });
+}
+
+async function screenSupport() {
+  const settings = await api("/api/settings");
+  const waDigits = (settings.supportWhatsapp || "").replace(/\D/g, "");
+  root().innerHTML = `
+    <section class="card">
+      <h2 class="font-display">Falar com o suporte</h2>
+      ${settings.supportEmail ? `<p class="small">E-mail: <a href="mailto:${esc(settings.supportEmail)}">${esc(settings.supportEmail)}</a></p>` : ""}
+      ${waDigits ? `<a class="btn btn-wa" href="https://wa.me/${waDigits}" target="_blank" rel="noopener">Chamar o suporte no WhatsApp ${esc(fmtPhone(settings.supportWhatsapp))}</a>` : ""}
+      <form id="support-form" style="margin-top:12px">
+        <label for="sup-subject">Assunto</label>
+        <input type="text" id="sup-subject" maxlength="120" placeholder="Sobre o que você precisa de ajuda?">
+        <label for="sup-body">Mensagem</label>
+        <textarea id="sup-body" rows="5" maxlength="2000" placeholder="Conte o que está acontecendo"></textarea>
+        <p id="sup-msg" class="small" role="status"></p>
+        <button type="submit" class="btn btn-green">Enviar mensagem</button>
+      </form>
+    </section>`;
+  $("#support-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const msg = $("#sup-msg");
+    try {
+      await post("/api/support", { subject: $("#sup-subject").value, body: $("#sup-body").value });
+      msg.innerHTML = '<span class="ok-msg">Mensagem enviada. O suporte responde pelo seu e-mail ou WhatsApp.</span>';
+      e.target.reset();
+    } catch (e2) { msg.innerHTML = `<span class="error">${esc(e2.message)}</span>`; }
+  });
+}
+
+async function screenFeedback() {
+  root().innerHTML = `
+    <section class="card">
+      <h2 class="font-display">Contar o que você achou</h2>
+      <form id="feedback-form">
+        <label for="fb-body">Seu feedback</label>
+        <textarea id="fb-body" rows="5" maxlength="2000" placeholder="O que está bom? O que falta? O que você mudaria?"></textarea>
+        <p id="fb-msg" class="small" role="status"></p>
+        <button type="submit" class="btn btn-green">Enviar feedback</button>
+      </form>
+    </section>`;
+  $("#feedback-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const msg = $("#fb-msg");
+    try {
+      await post("/api/feedback", { body: $("#fb-body").value });
+      msg.innerHTML = '<span class="ok-msg">Feedback enviado. Obrigado por ajudar a melhorar o WebHunter.</span>';
+      e.target.reset();
+    } catch (e2) { msg.innerHTML = `<span class="error">${esc(e2.message)}</span>`; }
+  });
+}
+
+async function screenAdmin(tab) {
+  const [overview, usersData, paymentsData] = await Promise.all([
+    api("/api/admin/overview"), api("/api/admin/users"), api("/api/admin/payments"),
+  ]);
+  const o = overview;
+  const pending = paymentsData.payments.filter((p) => p.status === "pendente");
+  const decided = paymentsData.payments.filter((p) => p.status !== "pendente");
+  const payCard = (p) => `
+    <article class="card">
+      <div class="lead-head">
+        <p class="lead-name">${esc(p.payerName || p.userName)}</p>
+        <span class="chip ${p.status === "pendente" ? "amber" : p.status === "confirmado" ? "green" : ""}">${esc(p.status)}</span>
+      </div>
+      <p class="small" style="margin:4px 0">Conta: ${esc(p.userName)} · ${esc(p.userEmail)}</p>
+      <p class="small" style="margin:2px 0">Plano ${p.tier === "ultra" ? "Ultra" : "Pro"}${p.material ? " + material Como vender sites com IA" : ""} · <b>${brl(p.totalCents / 100)}</b></p>
+      ${p.payerPhone ? `<p class="small" style="margin:2px 0">Celular de quem pagou: ${esc(p.payerPhone)}</p>` : ""}
+      <p class="small muted" style="margin:2px 0">Pedido em ${esc(fmtDate(p.createdAt))}${p.decidedAt ? ` · decidido em ${esc(fmtDate(p.decidedAt))}` : ""}</p>
+      ${p.status === "pendente" ? `
+        <p class="small">Confira no extrato do seu banco: nome de quem pagou, valor de ${brl(p.totalCents / 100)} e o horário do pedido.</p>
+        <div class="row">
+          <button type="button" class="btn btn-green" data-confirm="${p.id}">Confirmar pagamento e liberar</button>
+          <button type="button" class="btn btn-danger" data-reject="${p.id}">Recusar</button>
+        </div>` : ""}
+    </article>`;
+  root().innerHTML = `
+    <div class="chips" role="tablist" aria-label="Área do administrador" style="margin-bottom:12px">
+      <button type="button" class="chip-btn ${tab === "visao" ? "on" : ""}" data-tab="visao">Visão geral</button>
+      <button type="button" class="chip-btn ${tab === "pagamentos" ? "on" : ""}" data-tab="pagamentos">Confirmar pagamentos ${pending.length ? `(${pending.length})` : ""}</button>
+      <button type="button" class="chip-btn ${tab === "usuarios" ? "on" : ""}" data-tab="usuarios">Usuários</button>
+    </div>
+    ${tab === "visao" ? `
+      <section class="card"><h2 class="font-display">Vendas</h2>
+        <div class="grid2">
+          <div><div class="stat-num">${brl(o.totalRevenueCents / 100)}</div><div class="stat-label">receita confirmada</div></div>
+          <div><div class="stat-num">${o.confirmedPayments}</div><div class="stat-label">pagamentos confirmados</div></div>
+          <div><div class="stat-num">${o.proSales}</div><div class="stat-label">vendas do Pro</div></div>
+          <div><div class="stat-num">${o.ultraSales}</div><div class="stat-label">vendas do Ultra</div></div>
+          <div><div class="stat-num">${o.materialSales}</div><div class="stat-label">materiais vendidos</div></div>
+          <div><div class="stat-num">${o.pendingPayments}</div><div class="stat-label">pedidos pendentes</div></div>
+        </div>
+      </section>
+      <section class="card"><h2 class="font-display">Usuários</h2>
+        <div class="grid2">
+          <div><div class="stat-num">${o.totalUsers}</div><div class="stat-label">contas cadastradas</div></div>
+          <div><div class="stat-num">${o.activeUsers}</div><div class="stat-label">com plano ativo</div></div>
+          <div><div class="stat-num">${o.trialUsers}</div><div class="stat-label">em teste grátis</div></div>
+          <div><div class="stat-num">${o.newUsers7d}</div><div class="stat-label">novas nos últimos 7 dias</div></div>
+          <div><div class="stat-num">${o.supportMessages}</div><div class="stat-label">mensagens de suporte</div></div>
+          <div><div class="stat-num">${o.feedbackCount}</div><div class="stat-label">feedbacks recebidos</div></div>
+        </div>
+      </section>` : ""}
+    ${tab === "pagamentos" ? `
+      ${pending.length ? pending.map(payCard).join("") : `<section class="card"><p style="margin:0">Nenhum pedido aguardando confirmação.</p></section>`}
+      ${decided.length ? `<h2 class="font-display" style="font-size:18px;margin:18px 0 10px">Pedidos já decididos</h2>${decided.map(payCard).join("")}` : ""}` : ""}
+    ${tab === "usuarios" ? `
+      <section class="card">
+        <table class="users"><thead><tr><th>Conta</th><th>Plano</th><th></th></tr></thead>
+        <tbody>
+          ${usersData.users.map((u) => `
+            <tr>
+              <td><b>${esc(u.name)}</b><br><span class="muted">${esc(u.email)}</span><br><span class="muted">desde ${esc(fmtDate(u.createdAt))}</span>${u.isAdmin ? '<br><span class="chip green">Administrador</span>' : ""}</td>
+              <td>${u.plan === "active" ? `Ativo (${u.planTier === "ultra" ? "Ultra" : "Pro"})${u.planExpiresAt ? `<br><span class="muted">até ${esc(fmtDate(u.planExpiresAt))}</span>` : ""}` : u.planExpired ? `<span class="chip amber">Plano vencido</span>` : "Teste grátis"}</td>
+              <td>
+                ${u.plan !== "active" ? `<button type="button" class="btn btn-navy small" data-activate="${u.id}">Liberar Pro</button>
+                <button type="button" class="btn btn-ghost small" data-activate-ultra="${u.id}">Liberar Ultra</button>`
+                : `<button type="button" class="btn btn-danger small" data-revoke="${u.id}">Voltar ao teste</button>`}
+              </td>
+            </tr>`).join("")}
+        </tbody></table>
+      </section>` : ""}`;
+  root().querySelectorAll("[data-tab]").forEach((b) =>
+    b.addEventListener("click", () => screenAdmin(b.getAttribute("data-tab"))),
+  );
+  root().querySelectorAll("[data-confirm]").forEach((b) =>
+    b.addEventListener("click", async () => {
+      if (b.dataset.confirm2 !== "1") { b.dataset.confirm2 = "1"; b.textContent = "Tem certeza? Toque de novo para liberar"; return; }
+      try { await post(`/api/admin/payments/${b.getAttribute("data-confirm")}/confirm`); toast("Pagamento confirmado e plano liberado."); screenAdmin("pagamentos"); }
+      catch (e) { toast(e.message); }
+    }),
+  );
+  root().querySelectorAll("[data-reject]").forEach((b) =>
+    b.addEventListener("click", async () => {
+      if (b.dataset.confirm2 !== "1") { b.dataset.confirm2 = "1"; b.textContent = "Tem certeza? Toque de novo para recusar"; return; }
+      try { await post(`/api/admin/payments/${b.getAttribute("data-reject")}/reject`); toast("Pedido recusado."); screenAdmin("pagamentos"); }
+      catch (e) { toast(e.message); }
+    }),
+  );
+  root().querySelectorAll("[data-activate]").forEach((b) =>
+    b.addEventListener("click", async () => {
+      try { await post(`/api/admin/users/${b.getAttribute("data-activate")}/activate`, { tier: "pro" }); toast("Plano Pro liberado."); screenAdmin("usuarios"); }
+      catch (e) { toast(e.message); }
+    }),
+  );
+  root().querySelectorAll("[data-activate-ultra]").forEach((b) =>
+    b.addEventListener("click", async () => {
+      try { await post(`/api/admin/users/${b.getAttribute("data-activate-ultra")}/activate`, { tier: "ultra" }); toast("Plano Ultra liberado."); screenAdmin("usuarios"); }
+      catch (e) { toast(e.message); }
+    }),
+  );
+  root().querySelectorAll("[data-revoke]").forEach((b) =>
+    b.addEventListener("click", async () => {
+      try { await post(`/api/admin/users/${b.getAttribute("data-revoke")}/revoke`); toast("Conta voltou ao teste grátis."); screenAdmin("usuarios"); }
+      catch (e) { toast(e.message); }
+    }),
+  );
+}
+
+// ---------- início ----------
+
+(async function boot() {
+  if (handleGoogleReturn()) return;
+  if (token && user) {
+    showApp();
+    try {
+      const me = await api("/api/me");
+      user = { id: me.user.id, name: me.user.name, email: me.user.email, isAdmin: me.user.isAdmin };
+      localStorage.setItem(USER_KEY, JSON.stringify(user));
+      renderShell();
+      renderScreen();
+    } catch { /* a api já deslogou se a sessão venceu */ }
+  } else {
+    showAuth();
+  }
+})();

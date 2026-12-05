@@ -1,0 +1,1213 @@
+// WebHunter — o aplicativo do servidor da versão "site de verdade".
+// Este arquivo concentra todas as rotas e regras; quem chama é:
+//   - server/index.mjs  → servidor comum (computador, Render, Railway, Docker)
+//   - api/index.js      → função serverless da Vercel
+// Nos dois casos a função exportada é a mesma: handleRequest(req, res).
+// Configuração por variáveis de ambiente (veja .env.example e GUIA-PUBLICACAO.md):
+//   PUBLIC_URL, GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, DATABASE_URL, DATA_DIR
+import { createHash, createHmac, randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
+import { readFileSync, existsSync, statSync } from "node:fs";
+import { dirname, join, extname, normalize } from "node:path";
+import { fileURLToPath } from "node:url";
+import { all, get, run, ensureDb, usingPostgres } from "./db.mjs";
+
+const here = dirname(fileURLToPath(import.meta.url));
+const PUBLIC_DIR = join(here, "..", "public");
+const PUBLIC_URL = (process.env.PUBLIC_URL || "").replace(/\/+$/, "");
+const GOOGLE_CLIENT_ID = process.env.GOOGLE_CLIENT_ID || "";
+const GOOGLE_CLIENT_SECRET = process.env.GOOGLE_CLIENT_SECRET || "";
+
+const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+const LOGIN_MAX_FAILURES = 5;
+const LOGIN_LOCK_MS = 15 * 60 * 1000;
+const TRIAL_LEADS = 10;
+const TRIAL_MESSAGES = 10;
+const PLAN_TOTAL_CENTS = { pro: 1990, ultra: 3490 };
+const MATERIAL_CENTS = 1000;
+
+// Planos pagos: valem 30 dias a partir da liberação. Dentro da validade,
+// cada busca executada conta 1 no limite do dia (Pro 350, Ultra 700) e cada
+// envio conta 1 no limite de 200 envios por dia, igual para os dois planos.
+// Vencidos os 30 dias, a conta volta ao comportamento do teste grátis.
+const PLAN_DAYS = 30;
+const PLAN_MS = PLAN_DAYS * 24 * 60 * 60 * 1000;
+const PLAN_SEARCHES_PER_DAY = { pro: 350, ultra: 700 };
+const PLAN_SENDS_PER_DAY = 200;
+
+const DEFAULT_TEMPLATES = [
+  {
+    title: "Primeiro contato (recomendado)",
+    body: "Olá, tudo bem?\n\nEncontrei a {empresa} no Google Maps procurando por {ramo} em {cidade} e reparei que vocês ainda não têm um site. Hoje muita gente procura no Google antes de chamar, e quem não tem site acaba perdendo cliente para a concorrência.\n\nEu crio sites para {ramo} e consigo montar uma prévia gratuita de como ficaria o site de vocês, sem compromisso. Quer que eu monte e te mande para você ver?",
+  },
+  {
+    title: "Primeiro contato (curto)",
+    body: "Olá, tudo bem? Eu crio sites para {ramo}. Vi a {empresa} no Google Maps e notei que vocês ainda não têm site. Quer que eu te mostre rapidinho como ficaria um site de vocês?",
+  },
+  {
+    title: "Primeiro contato (cliente indo para a concorrência)",
+    body: "Olá, tudo bem?\n\nQuando alguém procura {ramo} em {cidade} no Google, a {empresa} não aparece porque ainda não tem site. Quem aparece é a concorrência, e é para ela que o cliente liga.\n\nEu trabalho com criação de sites e posso resolver isso para vocês em poucos dias. Quer que eu te mostre uma ideia de como ficaria?",
+  },
+  {
+    title: "Proposta completa (com o argumento do nicho)",
+    body: "Olá, tudo bem?\n\nSou especialista em sites para {ramo} e encontrei a {empresa} aqui em {cidade}. Um site bem feito ajuda vocês a aparecer no Google, passar mais confiança e receber pedidos direto no WhatsApp, com botão de chamar em todas as páginas.\n\nConsigo entregar o site completo, com serviços, fotos, avaliações e endereço, em poucos dias. Se quiser, monto uma prévia gratuita com o nome e as cores de vocês para você aprovar antes de fechar. Posso montar?",
+  },
+  {
+    title: "Retorno rápido",
+    body: "Oi, tudo bem? Passei aqui só pra saber se você conseguiu pensar na ideia do site da {empresa}. Consigo deixar tudo pronto em poucos dias e o cliente já acha vocês no Google e chama direto no WhatsApp. Quer que eu te mande um exemplo?",
+  },
+];
+
+// ---------- segurança: senha e sessão (mesmas regras do WebHunter) ----------
+
+const SCRYPT_STRONG = { N: 32768, r: 8, p: 1, maxmem: 64 * 1024 * 1024 };
+
+function hashPassword(password) {
+  const salt = randomBytes(16).toString("hex");
+  const hash = scryptSync(password, salt, 64, SCRYPT_STRONG).toString("hex");
+  return `v2:${salt}:${hash}`;
+}
+
+function verifyPassword(password, stored) {
+  if (!stored) return false;
+  const parts = String(stored).split(":");
+  let salt, hash, strong = false;
+  if (parts.length === 3 && parts[0] === "v2") {
+    salt = parts[1]; hash = parts[2]; strong = true;
+  } else if (parts.length === 2) {
+    salt = parts[0]; hash = parts[1];
+  }
+  if (!salt || !hash) return false;
+  const candidate = strong
+    ? scryptSync(password, salt, 64, SCRYPT_STRONG)
+    : scryptSync(password, salt, 64);
+  const expected = Buffer.from(hash, "hex");
+  return candidate.length === expected.length && timingSafeEqual(candidate, expected);
+}
+
+// Hash de uma senha que não é de ninguém: quando o e-mail não existe, o login
+// confere a senha contra ele mesmo assim, para a resposta demorar o mesmo
+// tempo e não revelar se a conta existe.
+const DUMMY_PASSWORD_HASH =
+  "b18056882256b9fa5c3bb3920a85e8ee:fe2563bf89d9bf5ee875c1616abeb3ff6b553c95e55af6baa445e99a338ed0c46caf401e46639776fff8c596144296fcac75c828be49d03166da5a34c5082d12";
+
+const COMMON_PASSWORDS = new Set([
+  "12345678", "123456789", "1234567890", "senha123", "senha1234", "password", "password1",
+  "qwerty123", "11111111", "00000000", "abc12345", "brasil123", "futebol1", "mudar123",
+  "admin123", "webhunter", "webhunter1",
+]);
+
+function assertStrongPassword(password, email, name) {
+  if (!/[A-Za-zÀ-ÿ]/.test(password) || !/\d/.test(password)) {
+    throw httpError(400, "A senha precisa ter letras e números.");
+  }
+  const lower = password.toLowerCase();
+  if (COMMON_PASSWORDS.has(lower)) {
+    throw httpError(400, "Essa senha é muito comum e fácil de adivinhar. Escolha outra.");
+  }
+  const emailPrefix = (email.toLowerCase().split("@")[0] ?? "");
+  if (emailPrefix.length >= 3 && lower === emailPrefix) {
+    throw httpError(400, "A senha não pode ser igual ao seu e-mail.");
+  }
+  const firstName = (name.trim().toLowerCase().split(/\s+/)[0] ?? "");
+  if (firstName.length >= 3 && lower === firstName) {
+    throw httpError(400, "A senha não pode ser o seu nome.");
+  }
+}
+
+const sha256Hex = (input) => createHash("sha256").update(input).digest("hex");
+
+async function createSession(userId) {
+  const token = randomBytes(32).toString("hex");
+  const now = Date.now();
+  // No banco fica só o SHA-256 do token: vazamento do banco não entrega sessões.
+  await run(
+    "INSERT INTO sessions (token_hash, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)",
+    [sha256Hex(token), userId, now, now + SESSION_TTL_MS],
+  );
+  return token;
+}
+
+async function userByToken(token) {
+  if (!token) return null;
+  const tokenHash = sha256Hex(token);
+  const row = await get(
+    `SELECT u.*, s.expires_at AS session_expires_at FROM sessions s
+     JOIN users u ON u.id = s.user_id WHERE s.token_hash = ?`,
+    [tokenHash],
+  );
+  if (!row) return null;
+  if (!row.session_expires_at || row.session_expires_at <= Date.now()) {
+    await run("DELETE FROM sessions WHERE token_hash = ?", [tokenHash]);
+    return null;
+  }
+  return row;
+}
+
+async function requireUser(req) {
+  const auth = req.headers.authorization || "";
+  const token = auth.startsWith("Bearer ") ? auth.slice(7) : "";
+  const user = await userByToken(token);
+  if (!user) throw httpError(401, "Sessão expirada. Entre de novo na sua conta.");
+  return { user, token };
+}
+
+async function requireAdmin(req) {
+  const ctx = await requireUser(req);
+  if (ctx.user.is_admin !== 1) throw httpError(403, "Área restrita ao administrador do WebHunter.");
+  return ctx;
+}
+
+function httpError(status, message) {
+  const e = new Error(message);
+  e.status = status;
+  return e;
+}
+
+// ---------- plano da conta (validade e limites do dia) ----------
+
+function planInfoOf(user) {
+  const tier = user.plan_tier === "ultra" ? "ultra" : user.plan_tier === "pro" ? "pro" : null;
+  if (user.plan !== "active") {
+    return { active: false, expired: false, tier, expiresAt: null, searchesPerDay: 0, sendsPerDay: 0 };
+  }
+  // Contas liberadas antes desta regra não têm plan_expires_at gravado: a
+  // validade é calculada da data de liberação + 30 dias.
+  const expiresAt =
+    user.plan_expires_at ??
+    (user.plan_activated_at ? user.plan_activated_at + PLAN_MS : null);
+  const expired = expiresAt !== null && expiresAt <= Date.now();
+  const effectiveTier = tier ?? "pro";
+  return {
+    active: !expired,
+    expired,
+    tier: effectiveTier,
+    expiresAt,
+    searchesPerDay: expired ? 0 : PLAN_SEARCHES_PER_DAY[effectiveTier],
+    sendsPerDay: expired ? 0 : PLAN_SENDS_PER_DAY,
+  };
+}
+
+function isSameLocalDay(ms, ref) {
+  const d = new Date(ms);
+  return (
+    d.getFullYear() === ref.getFullYear() &&
+    d.getMonth() === ref.getMonth() &&
+    d.getDate() === ref.getDate()
+  );
+}
+
+async function searchesTodayCount(userId) {
+  const rows = await all("SELECT created_at FROM search_log WHERE user_id = ?", [userId]);
+  const now = new Date();
+  return rows.filter((r) => isSameLocalDay(r.created_at, now)).length;
+}
+
+async function sendsTodayCount(userId) {
+  const rows = await all("SELECT created_at FROM send_log WHERE user_id = ?", [userId]);
+  const now = new Date();
+  return rows.filter((r) => isSameLocalDay(r.created_at, now)).length;
+}
+
+// ---------- helpers de domínio ----------
+
+function normalizePhone(raw) {
+  const digits = String(raw).replace(/\D/g, "");
+  if (digits.length === 10 || digits.length === 11) return `55${digits}`;
+  if ((digits.length === 12 || digits.length === 13) && digits.startsWith("55")) return digits;
+  return null;
+}
+
+// Celular brasileiro: DDD + 9 dígitos começando com 9 (provável WhatsApp).
+// Fixo: DDD + 8 dígitos. Sem telefone: null.
+function phoneKindOf(phone) {
+  if (!phone) return null;
+  const digits = String(phone).replace(/\D/g, "");
+  const local = digits.startsWith("55") ? digits.slice(2) : digits;
+  if (local.length === 11 && local.charAt(2) === "9") return "mobile";
+  if (local.length === 10) return "landline";
+  return null;
+}
+
+function publicUser(u) {
+  return { id: u.id, name: u.name, email: u.email, isAdmin: u.is_admin === 1 };
+}
+
+async function visibleCompanies(userId) {
+  return all(
+    "SELECT * FROM companies WHERE owner_user_id IS NULL OR owner_user_id = ? ORDER BY city, name",
+    [userId],
+  );
+}
+
+async function leadsByUser(userId) {
+  const rows = await all("SELECT * FROM user_leads WHERE user_id = ?", [userId]);
+  return new Map(rows.map((l) => [l.company_id, l]));
+}
+
+function mergeCompany(c, lead) {
+  const phone = lead?.phone_override ?? c.phone;
+  return {
+    id: c.id,
+    name: c.name,
+    segment: c.segment,
+    address: c.address,
+    phone,
+    website: c.website,
+    siteStatus: c.site_status,
+    city: c.city,
+    state: c.state,
+    isReal: c.owner_user_id === null,
+    status: lead?.status ?? "nao_contatado",
+    notes: lead?.notes ?? "",
+    favorite: (lead?.favorite ?? 0) === 1,
+    phoneKind: phoneKindOf(phone),
+    discovered: !!lead?.discovered_at,
+  };
+}
+
+function mergePayment(p, u) {
+  return {
+    id: p.id,
+    userId: p.user_id,
+    userName: u.name,
+    userEmail: u.email,
+    payerName: p.payer_name,
+    payerPhone: p.payer_phone,
+    tier: p.tier,
+    material: p.material === 1,
+    totalCents: p.total_cents,
+    status: p.status,
+    createdAt: new Date(p.created_at).toISOString(),
+    decidedAt: p.decided_at ? new Date(p.decided_at).toISOString() : null,
+  };
+}
+
+async function createAccount({ name, email, passwordHash, googleId }) {
+  const countRow = await get("SELECT COUNT(*) AS n FROM users");
+  // A primeira conta criada no WebHunter é a do dono: ela nasce administradora.
+  const isAdmin = Number(countRow?.n ?? 0) === 0 ? 1 : 0;
+  const info = await run(
+    "INSERT INTO users (name, email, password_hash, google_id, is_admin, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+    [name, email, passwordHash ?? "", googleId ?? null, isAdmin, Date.now()],
+    { returningId: true },
+  );
+  const userId = Number(info.lastInsertRowid);
+  await run("INSERT INTO account_settings (user_id) VALUES (?)", [userId]);
+  for (const t of DEFAULT_TEMPLATES) {
+    await run(
+      "INSERT INTO templates (user_id, title, body, created_at) VALUES (?, ?, ?, ?)",
+      [userId, t.title, t.body, Date.now()],
+    );
+  }
+  return get("SELECT * FROM users WHERE id = ?", [userId]);
+}
+
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+function checkEmail(email) {
+  if (!EMAIL_RE.test(email) || email.length > 120) throw httpError(400, "E-mail inválido.");
+}
+function checkPasswordLen(password) {
+  if (typeof password !== "string" || password.length < 8 || password.length > 72) {
+    throw httpError(400, "A senha precisa ter pelo menos 8 caracteres.");
+  }
+}
+
+// ---------- rotas da API ----------
+
+const routes = [];
+function route(method, pattern, handler) {
+  const keys = [];
+  const regex = new RegExp(
+    "^" + pattern.replace(/:[^/]+/g, (m) => { keys.push(m.slice(1)); return "([^/]+)"; }) + "$",
+  );
+  routes.push({ method, regex, keys, handler });
+}
+
+route("POST", "/api/register", async (req, res, body) => {
+  const name = String(body.name ?? "").trim();
+  const email = String(body.email ?? "").trim().toLowerCase();
+  const password = String(body.password ?? "");
+  if (name.length < 2 || name.length > 80) throw httpError(400, "Escreva seu nome.");
+  checkEmail(email);
+  checkPasswordLen(password);
+  const existing = await get("SELECT id FROM users WHERE email = ?", [email]);
+  if (existing) throw httpError(400, "Já existe uma conta com esse e-mail. Tente entrar.");
+  assertStrongPassword(password, email, name);
+  const user = await createAccount({ name, email, passwordHash: hashPassword(password) });
+  const token = await createSession(user.id);
+  sendJson(res, 200, { token, user: publicUser(user) });
+});
+
+route("POST", "/api/login", async (req, res, body) => {
+  const email = String(body.email ?? "").trim().toLowerCase();
+  const password = String(body.password ?? "");
+  const user = await get("SELECT * FROM users WHERE email = ?", [email]);
+  const now = Date.now();
+  if (user?.locked_until && user.locked_until > now) {
+    const minutes = Math.max(1, Math.ceil((user.locked_until - now) / 60000));
+    throw httpError(400, `Conta bloqueada por muitas tentativas de login erradas. Tente de novo em ${minutes} min.`);
+  }
+  const valid = verifyPassword(password, user ? user.password_hash : DUMMY_PASSWORD_HASH);
+  if (!user || !valid) {
+    if (user) {
+      const next = (user.failed_login_count ?? 0) + 1;
+      if (next >= LOGIN_MAX_FAILURES) {
+        await run("UPDATE users SET failed_login_count = 0, locked_until = ? WHERE id = ?", [now + LOGIN_LOCK_MS, user.id]);
+        throw httpError(400, "Muitas tentativas de login erradas. A conta ficou bloqueada por 15 minutos.");
+      }
+      await run("UPDATE users SET failed_login_count = ? WHERE id = ?", [next, user.id]);
+    }
+    throw httpError(400, "E-mail ou senha incorretos.");
+  }
+  if (user.failed_login_count !== 0 || user.locked_until) {
+    await run("UPDATE users SET failed_login_count = 0, locked_until = NULL WHERE id = ?", [user.id]);
+  }
+  const token = await createSession(user.id);
+  sendJson(res, 200, { token, user: publicUser(user) });
+});
+
+route("POST", "/api/logout", async (req, res) => {
+  const auth = req.headers.authorization || "";
+  const token = auth.startsWith("Bearer ") ? auth.slice(7) : "";
+  if (token) await run("DELETE FROM sessions WHERE token_hash = ?", [sha256Hex(token)]);
+  sendJson(res, 200, { ok: true });
+});
+
+route("GET", "/api/me", async (req, res) => {
+  const { user } = await requireUser(req);
+  const info = planInfoOf(user);
+  sendJson(res, 200, {
+    user: {
+      ...publicUser(user),
+      createdAt: new Date(user.created_at).toISOString(),
+      plan: info.active ? "active" : "trial",
+      planTier: user.plan_tier ?? null,
+      planMaterial: user.plan_material === 1,
+      planExpiresAt: info.expiresAt ? new Date(info.expiresAt).toISOString() : null,
+      planExpired: info.expired,
+    },
+    sessionExpiresAt: new Date(user.session_expires_at).toISOString(),
+  });
+});
+
+route("POST", "/api/change-password", async (req, res, body) => {
+  const { user, token } = await requireUser(req);
+  const currentPassword = String(body.currentPassword ?? "");
+  const newPassword = String(body.newPassword ?? "");
+  if (!user.password_hash || !verifyPassword(currentPassword, user.password_hash)) {
+    throw httpError(400, "A senha atual está incorreta.");
+  }
+  if (newPassword === currentPassword) throw httpError(400, "A nova senha precisa ser diferente da atual.");
+  checkPasswordLen(newPassword);
+  assertStrongPassword(newPassword, user.email, user.name);
+  await run(
+    "UPDATE users SET password_hash = ?, failed_login_count = 0, locked_until = NULL WHERE id = ?",
+    [hashPassword(newPassword), user.id],
+  );
+  // Troca de senha derruba todas as outras sessões da conta; só este aparelho continua.
+  await run("DELETE FROM sessions WHERE user_id = ? AND token_hash != ?", [user.id, sha256Hex(token)]);
+  sendJson(res, 200, { ok: true });
+});
+
+route("POST", "/api/logout-all", async (req, res) => {
+  const { user } = await requireUser(req);
+  await run("DELETE FROM sessions WHERE user_id = ?", [user.id]);
+  sendJson(res, 200, { ok: true });
+});
+
+route("GET", "/api/config", async (req, res) => {
+  sendJson(res, 200, { googleEnabled: !!(GOOGLE_CLIENT_ID && GOOGLE_CLIENT_SECRET && PUBLIC_URL) });
+});
+
+route("GET", "/api/dashboard", async (req, res) => {
+  const { user } = await requireUser(req);
+  const companies = await visibleCompanies(user.id);
+  const leadMap = await leadsByUser(user.id);
+  const merged = companies.map((c) => mergeCompany(c, leadMap.get(c.id)));
+  const segMap = new Map();
+  const cityMap = new Map();
+  for (const c of merged) {
+    segMap.set(c.segment, (segMap.get(c.segment) ?? 0) + 1);
+    const key = `${c.city}|${c.state}`;
+    const cur = cityMap.get(key) ?? { name: c.city, state: c.state, count: 0 };
+    cur.count++;
+    cityMap.set(key, cur);
+  }
+  const sends = await all("SELECT created_at FROM send_log WHERE user_id = ?", [user.id]);
+  const today = new Date();
+  const sentToday = sends.filter((s) => isSameLocalDay(s.created_at, today)).length;
+  const leads = [...leadMap.values()];
+  const discoveredLeads = leads.filter((l) => l.discovered_at);
+  const weekAgo = Date.now() - 7 * 24 * 60 * 60 * 1000;
+  const info = planInfoOf(user);
+  const isTrial = !info.active;
+  const searchesToday = info.active ? await searchesTodayCount(user.id) : 0;
+  sendJson(res, 200, {
+    total: merged.length,
+    realCount: merged.filter((c) => c.isReal).length,
+    withPhone: merged.filter((c) => c.phone).length,
+    noSite: merged.filter((c) => c.siteStatus === "sem site").length,
+    weakSite: merged.filter((c) => c.siteStatus === "site fraco").length,
+    notContacted: merged.filter((c) => c.status === "nao_contatado").length,
+    contacted: merged.filter((c) => c.status === "contatado" || c.status === "respondeu").length,
+    interested: merged.filter((c) => c.status === "interessado").length,
+    closed: merged.filter((c) => c.status === "fechado").length,
+    sentToday,
+    sentTotal: sends.length,
+    plan: info.active ? "active" : "trial",
+    planTier: user.plan_tier ?? null,
+    planMaterial: user.plan_material === 1,
+    planExpiresAt: info.expiresAt ? new Date(info.expiresAt).toISOString() : null,
+    planExpired: info.expired,
+    searchesToday,
+    searchesRemainingToday: info.active ? Math.max(0, info.searchesPerDay - searchesToday) : -1,
+    sendsRemainingToday: info.active ? Math.max(0, info.sendsPerDay - sentToday) : -1,
+    searchLimitPerDay: info.searchesPerDay,
+    sendLimitPerDay: info.sendsPerDay,
+    discoveredCount: discoveredLeads.length,
+    newLeads7d: discoveredLeads.filter((l) => l.discovered_at >= weekAgo).length,
+    leadsRemaining: isTrial ? Math.max(0, TRIAL_LEADS - discoveredLeads.length) : -1,
+    messagesRemaining: isTrial ? Math.max(0, TRIAL_MESSAGES - sends.length) : -1,
+    responded: merged.filter((c) => c.status === "respondeu" || c.status === "interessado" || c.status === "fechado").length,
+    segments: [...segMap.entries()].map(([name, count]) => ({ name, count })).sort((a, b) => b.count - a.count),
+    cities: [...cityMap.values()].sort((a, b) => b.count - a.count),
+  });
+});
+
+route("POST", "/api/search", async (req, res, body) => {
+  const { user } = await requireUser(req);
+  const city = String(body.city ?? "");
+  const state = String(body.state ?? "");
+  const segments = Array.isArray(body.segments) ? body.segments.map(String).slice(0, 12) : [];
+  const limit = Math.min(10, Math.max(1, Number(body.limit ?? 10) || 10));
+  const info = planInfoOf(user);
+  const isTrial = !info.active;
+  let searchesToday = 0;
+  if (info.active) {
+    searchesToday = await searchesTodayCount(user.id);
+    if (searchesToday >= info.searchesPerDay) {
+      throw httpError(
+        400,
+        `Você atingiu o limite de ${info.searchesPerDay} buscas de hoje do plano ${info.tier === "ultra" ? "Ultra" : "Pro"}. O limite renova amanhã. Para buscar mais hoje, fale com o suporte.`,
+      );
+    }
+  }
+  const companies = await visibleCompanies(user.id);
+  const leadMap = await leadsByUser(user.id);
+  const discoveredCount = [...leadMap.values()].filter((l) => l.discovered_at).length;
+  let allowed = limit;
+  let cappedByTrial = false;
+  if (isTrial) {
+    allowed = Math.min(allowed, Math.max(0, TRIAL_LEADS - discoveredCount));
+    if (allowed < limit) cappedByTrial = true;
+  }
+  const candidates = companies
+    .filter((c) => !leadMap.get(c.id)?.discovered_at)
+    .filter((c) => !city || c.city === city)
+    .filter((c) => !state || c.state === state)
+    .filter((c) => segments.length === 0 || segments.includes(c.segment));
+  const picked = candidates.slice(0, allowed);
+  const now = Date.now();
+  const found = [];
+  for (const c of picked) {
+    const existing = leadMap.get(c.id);
+    if (existing) {
+      await run("UPDATE user_leads SET discovered_at = ?, updated_at = ? WHERE id = ?", [now, now, existing.id]);
+      found.push(mergeCompany(c, { ...existing, discovered_at: now }));
+    } else {
+      const insertInfo = await run(
+        "INSERT INTO user_leads (user_id, company_id, discovered_at, updated_at) VALUES (?, ?, ?, ?)",
+        [user.id, c.id, now, now],
+        { returningId: true },
+      );
+      const row = await get("SELECT * FROM user_leads WHERE id = ?", [Number(insertInfo.lastInsertRowid)]);
+      found.push(mergeCompany(c, row));
+    }
+  }
+  // A busca executada conta 1 no limite do dia do plano, tenha ela
+  // encontrado contatos novos ou não.
+  if (info.active) {
+    await run("INSERT INTO search_log (user_id, found_count, created_at) VALUES (?, ?, ?)", [user.id, found.length, now]);
+    searchesToday += 1;
+  }
+  sendJson(res, 200, {
+    found,
+    totalDiscovered: discoveredCount + found.length,
+    cappedByTrial,
+    searchesRemainingToday: info.active ? Math.max(0, info.searchesPerDay - searchesToday) : -1,
+    planExpired: info.expired,
+  });
+});
+
+route("GET", "/api/companies", async (req, res, _body, query) => {
+  const { user } = await requireUser(req);
+  const companies = await visibleCompanies(user.id);
+  const leadMap = await leadsByUser(user.id);
+  let merged = companies.map((c) => mergeCompany(c, leadMap.get(c.id)));
+  const q = (query.get("query") ?? "").trim().toLowerCase();
+  if (q) {
+    merged = merged.filter(
+      (c) => c.name.toLowerCase().includes(q) || c.address.toLowerCase().includes(q) || c.segment.toLowerCase().includes(q),
+    );
+  }
+  const city = query.get("city") ?? "";
+  const state = query.get("state") ?? "";
+  const segment = query.get("segment") ?? "";
+  const siteStatus = query.get("siteStatus") ?? "";
+  const status = query.get("status") ?? "";
+  if (city) merged = merged.filter((c) => c.city === city);
+  if (state) merged = merged.filter((c) => c.state === state);
+  if (segment) merged = merged.filter((c) => c.segment === segment);
+  if (siteStatus) merged = merged.filter((c) => c.siteStatus === siteStatus);
+  if (status) merged = merged.filter((c) => c.status === status);
+  if (query.get("onlyWithPhone") === "1") merged = merged.filter((c) => c.phone);
+  if (query.get("onlyFavorites") === "1") merged = merged.filter((c) => c.favorite);
+  if (query.get("onlyMine") === "1") merged = merged.filter((c) => !c.isReal);
+  sendJson(res, 200, { companies: merged });
+});
+
+route("POST", "/api/leads/:companyId", async (req, res, body, _query, params) => {
+  const { user } = await requireUser(req);
+  const companyId = Number(params.companyId);
+  if (!Number.isInteger(companyId) || companyId <= 0) throw httpError(400, "Empresa inválida.");
+  let phoneOverride;
+  if (body.phone !== undefined) {
+    if (body.phone === null || String(body.phone).trim() === "") {
+      phoneOverride = null;
+    } else {
+      const normalized = normalizePhone(String(body.phone));
+      if (!normalized) throw httpError(400, "Número inválido. Use DDD + número, por exemplo 31 99999-9999.");
+      phoneOverride = `+${normalized}`;
+    }
+  }
+  const current = await get(
+    "SELECT * FROM user_leads WHERE user_id = ? AND company_id = ?",
+    [user.id, companyId],
+  );
+  const values = {
+    status: body.status ?? current?.status ?? "nao_contatado",
+    notes: body.notes ?? current?.notes ?? "",
+    favorite: body.favorite !== undefined ? (body.favorite ? 1 : 0) : (current?.favorite ?? 0),
+    phoneOverride: phoneOverride !== undefined ? phoneOverride : (current?.phone_override ?? null),
+  };
+  const now = Date.now();
+  if (current) {
+    await run(
+      "UPDATE user_leads SET status = ?, notes = ?, favorite = ?, phone_override = ?, updated_at = ? WHERE id = ?",
+      [values.status, String(values.notes).slice(0, 1000), values.favorite, values.phoneOverride, now, current.id],
+    );
+  } else {
+    await run(
+      "INSERT INTO user_leads (user_id, company_id, status, notes, favorite, phone_override, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+      [user.id, companyId, values.status, String(values.notes).slice(0, 1000), values.favorite, values.phoneOverride, now],
+    );
+  }
+  sendJson(res, 200, { ok: true });
+});
+
+route("GET", "/api/templates", async (req, res) => {
+  const { user } = await requireUser(req);
+  const rows = await all("SELECT id, title, body FROM templates WHERE user_id = ? ORDER BY id", [user.id]);
+  sendJson(res, 200, { templates: rows });
+});
+
+route("POST", "/api/templates", async (req, res, body) => {
+  const { user } = await requireUser(req);
+  const title = String(body.title ?? "").trim().slice(0, 80);
+  const text = String(body.body ?? "").trim().slice(0, 2000);
+  if (!title || !text) throw httpError(400, "Escreva o título e o texto do modelo.");
+  if (body.id) {
+    await run("UPDATE templates SET title = ?, body = ? WHERE id = ? AND user_id = ?", [title, text, Number(body.id), user.id]);
+    sendJson(res, 200, { id: Number(body.id) });
+    return;
+  }
+  const info = await run(
+    "INSERT INTO templates (user_id, title, body, created_at) VALUES (?, ?, ?, ?)",
+    [user.id, title, text, Date.now()],
+    { returningId: true },
+  );
+  sendJson(res, 200, { id: Number(info.lastInsertRowid) });
+});
+
+route("POST", "/api/templates/:id/delete", async (req, res, _body, _query, params) => {
+  const { user } = await requireUser(req);
+  await run("DELETE FROM templates WHERE id = ? AND user_id = ?", [Number(params.id), user.id]);
+  sendJson(res, 200, { ok: true });
+});
+
+route("POST", "/api/send", async (req, res, body) => {
+  const { user } = await requireUser(req);
+  const companyId = Number(body.companyId);
+  const message = String(body.message ?? "").slice(0, 2000);
+  if (!message) throw httpError(400, "Escreva a mensagem.");
+  const company = await get("SELECT * FROM companies WHERE id = ?", [companyId]);
+  if (!company || (company.owner_user_id !== null && company.owner_user_id !== user.id)) {
+    throw httpError(404, "Empresa não encontrada.");
+  }
+  const lead = await get(
+    "SELECT * FROM user_leads WHERE user_id = ? AND company_id = ?",
+    [user.id, company.id],
+  );
+  const phone = lead?.phone_override ?? company.phone;
+  if (!phone) throw httpError(400, "Esta empresa não tem telefone real cadastrado.");
+  if (phoneKindOf(phone) === "landline") {
+    throw httpError(400, "Este número é um telefone fixo e não tem WhatsApp. Ligue para a empresa pelo número exibido no cartão.");
+  }
+  const info = planInfoOf(user);
+  if (info.active) {
+    const sentToday = await sendsTodayCount(user.id);
+    if (sentToday >= PLAN_SENDS_PER_DAY) {
+      throw httpError(
+        400,
+        `Você atingiu o limite de ${PLAN_SENDS_PER_DAY} envios de hoje do plano ${info.tier === "ultra" ? "Ultra" : "Pro"}. O limite renova amanhã.`,
+      );
+    }
+  } else {
+    const sendsRow = await get("SELECT COUNT(*) AS n FROM send_log WHERE user_id = ?", [user.id]);
+    if (Number(sendsRow?.n ?? 0) >= TRIAL_MESSAGES) {
+      throw httpError(400, "Suas 10 mensagens grátis do teste acabaram. Libere o acesso completo com Pix para continuar enviando.");
+    }
+  }
+  await run(
+    "INSERT INTO send_log (user_id, company_id, company_name, phone, message, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+    [user.id, company.id, company.name, phone, message, Date.now()],
+  );
+  const newStatus = !lead || lead.status === "nao_contatado" ? "contatado" : lead.status;
+  const now = Date.now();
+  if (lead) {
+    await run("UPDATE user_leads SET status = ?, updated_at = ? WHERE id = ?", [newStatus, now, lead.id]);
+  } else {
+    await run(
+      "INSERT INTO user_leads (user_id, company_id, status, updated_at) VALUES (?, ?, 'contatado', ?)",
+      [user.id, company.id, now],
+    );
+  }
+  const digits = String(phone).replace(/\D/g, "");
+  sendJson(res, 200, { waUrl: `https://wa.me/${digits}?text=${encodeURIComponent(message)}` });
+});
+
+route("GET", "/api/history", async (req, res) => {
+  const { user } = await requireUser(req);
+  const rows = await all("SELECT * FROM send_log WHERE user_id = ? ORDER BY id DESC LIMIT 100", [user.id]);
+  sendJson(res, 200, {
+    entries: rows.map((r) => ({
+      id: r.id,
+      companyId: r.company_id,
+      companyName: r.company_name,
+      phone: r.phone,
+      message: r.message,
+      createdAt: new Date(r.created_at).toISOString(),
+    })),
+  });
+});
+
+route("POST", "/api/import", async (req, res, body) => {
+  const { user } = await requireUser(req);
+  const rows = Array.isArray(body.rows) ? body.rows.slice(0, 500) : [];
+  if (rows.length === 0) throw httpError(400, "Nenhuma linha para importar.");
+  let imported = 0;
+  let skipped = 0;
+  const now = Date.now();
+  for (const r of rows) {
+    const name = String(r.name ?? "").trim().slice(0, 160);
+    if (!name) { skipped++; continue; }
+    let phone = null;
+    if (String(r.phone ?? "").trim()) {
+      const normalized = normalizePhone(String(r.phone));
+      if (!normalized) { skipped++; continue; }
+      phone = `+${normalized}`;
+    }
+    const status =
+      r.siteStatus === "site fraco" || r.siteStatus === "site próprio" ? r.siteStatus : "sem site";
+    await run(
+      `INSERT INTO companies (owner_user_id, name, segment, address, phone, website, site_status, city, state, place_id, phone_source, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 'Importado pelo usuário', ?)`,
+      [
+        user.id, name, String(r.segment ?? "").slice(0, 80), String(r.address ?? "").slice(0, 240),
+        phone, String(r.website ?? "").trim() ? String(r.website).slice(0, 240) : null,
+        status, String(r.city ?? "").slice(0, 80), String(r.state ?? "").slice(0, 2).toUpperCase(), now,
+      ],
+    );
+    imported++;
+  }
+  sendJson(res, 200, { imported, skipped });
+});
+
+route("GET", "/api/team", async (req, res) => {
+  const { user } = await requireUser(req);
+  const members = await all("SELECT id, name, email, role FROM team_members WHERE user_id = ? ORDER BY id", [user.id]);
+  sendJson(res, 200, { members });
+});
+
+route("POST", "/api/team", async (req, res, body) => {
+  const { user } = await requireUser(req);
+  const name = String(body.name ?? "").trim().slice(0, 80);
+  if (name.length < 2) throw httpError(400, "Escreva o nome do membro.");
+  const info = await run(
+    "INSERT INTO team_members (user_id, name, email, role, created_at) VALUES (?, ?, ?, ?, ?)",
+    [user.id, name, String(body.email ?? "").trim().slice(0, 120), String(body.role ?? "Vendedor").trim().slice(0, 40) || "Vendedor", Date.now()],
+    { returningId: true },
+  );
+  sendJson(res, 200, { id: Number(info.lastInsertRowid) });
+});
+
+route("POST", "/api/team/:id/delete", async (req, res, _body, _query, params) => {
+  const { user } = await requireUser(req);
+  await run("DELETE FROM team_members WHERE id = ? AND user_id = ?", [Number(params.id), user.id]);
+  sendJson(res, 200, { ok: true });
+});
+
+route("GET", "/api/settings", async (req, res) => {
+  const { user } = await requireUser(req);
+  const row = await get("SELECT * FROM account_settings WHERE user_id = ?", [user.id]);
+  sendJson(res, 200, {
+    businessName: row?.business_name ?? "",
+    supportEmail: row?.support_email ?? "",
+    supportWhatsapp: row?.support_whatsapp ?? "",
+    pixKey: row?.pix_key ?? "",
+  });
+});
+
+route("POST", "/api/settings", async (req, res, body) => {
+  const { user } = await requireUser(req);
+  const businessName = String(body.businessName ?? "").trim().slice(0, 80);
+  const supportEmail = String(body.supportEmail ?? "").trim().slice(0, 120);
+  const pixKey = String(body.pixKey ?? "").trim().slice(0, 140);
+  if (supportEmail && !EMAIL_RE.test(supportEmail)) throw httpError(400, "E-mail de suporte inválido.");
+  let supportWhatsapp = "";
+  if (String(body.supportWhatsapp ?? "").trim()) {
+    const normalized = normalizePhone(String(body.supportWhatsapp));
+    if (!normalized) throw httpError(400, "WhatsApp de suporte inválido. Use DDD + número.");
+    supportWhatsapp = `+${normalized}`;
+  }
+  await run(
+    `INSERT INTO account_settings (user_id, business_name, support_email, support_whatsapp, pix_key)
+     VALUES (?, ?, ?, ?, ?)
+     ON CONFLICT(user_id) DO UPDATE SET business_name = excluded.business_name,
+       support_email = excluded.support_email, support_whatsapp = excluded.support_whatsapp,
+       pix_key = excluded.pix_key`,
+    [user.id, businessName, supportEmail, supportWhatsapp, pixKey],
+  );
+  sendJson(res, 200, { ok: true });
+});
+
+route("POST", "/api/support", async (req, res, body) => {
+  const { user } = await requireUser(req);
+  const subject = String(body.subject ?? "").trim().slice(0, 120);
+  const text = String(body.body ?? "").trim().slice(0, 2000);
+  if (subject.length < 2 || text.length < 5) throw httpError(400, "Escreva o assunto e a mensagem.");
+  await run(
+    "INSERT INTO support_messages (user_id, subject, body, created_at) VALUES (?, ?, ?, ?)",
+    [user.id, subject, text, Date.now()],
+  );
+  sendJson(res, 200, { ok: true });
+});
+
+route("POST", "/api/feedback", async (req, res, body) => {
+  const { user } = await requireUser(req);
+  const text = String(body.body ?? "").trim().slice(0, 2000);
+  if (text.length < 3) throw httpError(400, "Escreva seu feedback.");
+  await run(
+    "INSERT INTO feedback_entries (user_id, body, created_at) VALUES (?, ?, ?)",
+    [user.id, text, Date.now()],
+  );
+  sendJson(res, 200, { ok: true });
+});
+
+route("POST", "/api/payment-requests", async (req, res, body) => {
+  const { user } = await requireUser(req);
+  if (planInfoOf(user).active) {
+    throw httpError(400, "Seu plano já está ativo. Se quiser renovar, fale com o suporte.");
+  }
+  const pending = await get(
+    "SELECT id FROM payment_requests WHERE user_id = ? AND status = 'pendente'",
+    [user.id],
+  );
+  if (pending) {
+    throw httpError(400, "Você já tem um pedido aguardando confirmação. Aguarde o administrador conferir o pagamento.");
+  }
+  const tier = body.tier === "ultra" ? "ultra" : "pro";
+  const material = body.material === true;
+  const payerName = String(body.payerName ?? "").trim().slice(0, 80);
+  if (payerName.length < 2) throw httpError(400, "Escreva o nome de quem pagou.");
+  const payerPhone = String(body.payerPhone ?? "").trim().slice(0, 30);
+  const totalCents = PLAN_TOTAL_CENTS[tier] + (material ? MATERIAL_CENTS : 0);
+  const info = await run(
+    "INSERT INTO payment_requests (user_id, payer_name, payer_phone, tier, material, total_cents, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+    [user.id, payerName, payerPhone, tier, material ? 1 : 0, totalCents, Date.now()],
+    { returningId: true },
+  );
+  sendJson(res, 200, { id: Number(info.lastInsertRowid), totalCents });
+});
+
+route("GET", "/api/my-payment-requests", async (req, res) => {
+  const { user } = await requireUser(req);
+  const rows = await all("SELECT * FROM payment_requests WHERE user_id = ? ORDER BY id DESC", [user.id]);
+  sendJson(res, 200, { requests: rows.map((r) => mergePayment(r, user)) });
+});
+
+// ---------- administrador ----------
+
+route("GET", "/api/admin/overview", async (req, res) => {
+  await requireAdmin(req);
+  const allUsers = await all("SELECT * FROM users");
+  const payments = await all("SELECT * FROM payment_requests");
+  const confirmed = payments.filter((p) => p.status === "confirmado");
+  const weekAgo = Date.now() - 7 * 24 * 60 * 60 * 1000;
+  const supportRow = await get("SELECT COUNT(*) AS n FROM support_messages");
+  const feedbackRow = await get("SELECT COUNT(*) AS n FROM feedback_entries");
+  sendJson(res, 200, {
+    totalUsers: allUsers.length,
+    trialUsers: allUsers.filter((u) => u.plan !== "active").length,
+    activeUsers: allUsers.filter((u) => u.plan === "active").length,
+    pendingPayments: payments.filter((p) => p.status === "pendente").length,
+    confirmedPayments: confirmed.length,
+    rejectedPayments: payments.filter((p) => p.status === "recusado").length,
+    totalRevenueCents: confirmed.reduce((sum, p) => sum + p.total_cents, 0),
+    proSales: confirmed.filter((p) => p.tier === "pro").length,
+    ultraSales: confirmed.filter((p) => p.tier === "ultra").length,
+    materialSales: confirmed.filter((p) => p.material === 1).length,
+    newUsers7d: allUsers.filter((u) => u.created_at >= weekAgo).length,
+    supportMessages: Number(supportRow?.n ?? 0),
+    feedbackCount: Number(feedbackRow?.n ?? 0),
+  });
+});
+
+route("GET", "/api/admin/users", async (req, res) => {
+  await requireAdmin(req);
+  const rows = await all("SELECT * FROM users ORDER BY id DESC");
+  sendJson(res, 200, {
+    users: rows.map((u) => {
+      const info = planInfoOf(u);
+      return {
+        id: u.id,
+        name: u.name,
+        email: u.email,
+        plan: info.active ? "active" : "trial",
+        planTier: u.plan_tier ?? null,
+        planMaterial: u.plan_material === 1,
+        planExpiresAt: info.expiresAt ? new Date(info.expiresAt).toISOString() : null,
+        planExpired: info.expired,
+        isAdmin: u.is_admin === 1,
+        createdAt: new Date(u.created_at).toISOString(),
+        planActivatedAt: u.plan_activated_at ? new Date(u.plan_activated_at).toISOString() : null,
+      };
+    }),
+  });
+});
+
+route("GET", "/api/admin/payments", async (req, res) => {
+  await requireAdmin(req);
+  const rows = await all(
+    `SELECT p.*, u.name AS user_name, u.email AS user_email FROM payment_requests p
+     JOIN users u ON u.id = p.user_id ORDER BY p.id DESC`,
+  );
+  sendJson(res, 200, {
+    payments: rows.map((r) => mergePayment(r, { name: r.user_name, email: r.user_email })),
+  });
+});
+
+route("POST", "/api/admin/payments/:id/confirm", async (req, res, _body, _query, params) => {
+  const { user: admin } = await requireAdmin(req);
+  const payment = await get("SELECT * FROM payment_requests WHERE id = ?", [Number(params.id)]);
+  if (!payment) throw httpError(404, "Pedido não encontrado.");
+  if (payment.status !== "pendente") throw httpError(400, "Este pedido já foi decidido. Atualize a lista.");
+  const now = Date.now();
+  await run(
+    "UPDATE payment_requests SET status = 'confirmado', decided_at = ?, decided_by = ? WHERE id = ?",
+    [now, admin.id, payment.id],
+  );
+  // Confirmar o pagamento libera o plano por 30 dias a partir de agora.
+  await run(
+    "UPDATE users SET plan = 'active', plan_tier = ?, plan_material = ?, plan_activated_at = ?, plan_expires_at = ? WHERE id = ?",
+    [payment.tier, payment.material, now, now + PLAN_MS, payment.user_id],
+  );
+  sendJson(res, 200, { ok: true });
+});
+
+route("POST", "/api/admin/payments/:id/reject", async (req, res, _body, _query, params) => {
+  const { user: admin } = await requireAdmin(req);
+  const payment = await get("SELECT * FROM payment_requests WHERE id = ?", [Number(params.id)]);
+  if (!payment) throw httpError(404, "Pedido não encontrado.");
+  if (payment.status !== "pendente") throw httpError(400, "Este pedido já foi decidido. Atualize a lista.");
+  await run(
+    "UPDATE payment_requests SET status = 'recusado', decided_at = ?, decided_by = ? WHERE id = ?",
+    [Date.now(), admin.id, payment.id],
+  );
+  sendJson(res, 200, { ok: true });
+});
+
+route("POST", "/api/admin/users/:id/activate", async (req, res, body, _query, params) => {
+  await requireAdmin(req);
+  const tier = body.tier === "ultra" ? "ultra" : "pro";
+  const now = Date.now();
+  // Liberação manual também vale 30 dias, igual à confirmação de pagamento.
+  await run(
+    "UPDATE users SET plan = 'active', plan_tier = ?, plan_activated_at = ?, plan_expires_at = ? WHERE id = ?",
+    [tier, now, now + PLAN_MS, Number(params.id)],
+  );
+  sendJson(res, 200, { ok: true });
+});
+
+route("POST", "/api/admin/users/:id/revoke", async (req, res, _body, _query, params) => {
+  const { user: admin } = await requireAdmin(req);
+  if (Number(params.id) === admin.id) {
+    throw httpError(400, "Você não pode revogar a sua própria conta de administrador por aqui.");
+  }
+  await run(
+    "UPDATE users SET plan = 'trial', plan_tier = NULL, plan_material = 0, plan_activated_at = NULL, plan_expires_at = NULL WHERE id = ?",
+    [Number(params.id)],
+  );
+  sendJson(res, 200, { ok: true });
+});
+
+// ---------- login com Google (OAuth 2.0 de verdade) ----------
+// O Google devolve o login para GET /auth/google/callback. Esse endereço
+// precisa estar cadastrado no Google Cloud Console (veja o GUIA-PUBLICACAO.md).
+//
+// O "state" (proteção contra CSRF) vai assinado com HMAC e com validade de
+// 10 minutos embutida: assim ele continua válido mesmo quando a tela de
+// login e o retorno caem em funções diferentes da Vercel, sem depender de
+// memória compartilhada entre elas.
+
+function signGoogleState() {
+  const payload = Buffer.from(
+    JSON.stringify({ n: randomBytes(12).toString("hex"), exp: Date.now() + 10 * 60 * 1000 }),
+  ).toString("base64url");
+  const sig = createHmac("sha256", GOOGLE_CLIENT_SECRET).update(payload).digest("base64url");
+  return `${payload}.${sig}`;
+}
+
+function checkGoogleState(state) {
+  if (!state || typeof state !== "string") return false;
+  const [payload, sig] = state.split(".");
+  if (!payload || !sig) return false;
+  const expected = createHmac("sha256", GOOGLE_CLIENT_SECRET).update(payload).digest("base64url");
+  const a = Buffer.from(sig);
+  const b = Buffer.from(expected);
+  if (a.length !== b.length || !timingSafeEqual(a, b)) return false;
+  try {
+    const data = JSON.parse(Buffer.from(payload, "base64url").toString("utf8"));
+    return typeof data.exp === "number" && data.exp > Date.now();
+  } catch {
+    return false;
+  }
+}
+
+function baseUrl(req) {
+  if (PUBLIC_URL) return PUBLIC_URL;
+  const proto = req.headers["x-forwarded-proto"] || "http";
+  return `${proto}://${req.headers.host}`;
+}
+
+async function googleAuth(req, res) {
+  if (!GOOGLE_CLIENT_ID || !GOOGLE_CLIENT_SECRET) {
+    redirect(res, "/#google=nao-configurado");
+    return;
+  }
+  const state = signGoogleState();
+  const redirectUri = `${baseUrl(req)}/auth/google/callback`;
+  const params = new URLSearchParams({
+    client_id: GOOGLE_CLIENT_ID,
+    redirect_uri: redirectUri,
+    response_type: "code",
+    scope: "openid email profile",
+    state,
+    prompt: "select_account",
+  });
+  redirect(res, `https://accounts.google.com/o/oauth2/v2/auth?${params}`);
+}
+
+async function googleCallback(req, res, query) {
+  try {
+    const code = query.get("code");
+    const state = query.get("state");
+    if (!code || !checkGoogleState(state)) {
+      redirect(res, "/#google=erro");
+      return;
+    }
+    const redirectUri = `${baseUrl(req)}/auth/google/callback`;
+    const tokenRes = await fetch("https://oauth2.googleapis.com/token", {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        code,
+        client_id: GOOGLE_CLIENT_ID,
+        client_secret: GOOGLE_CLIENT_SECRET,
+        redirect_uri: redirectUri,
+        grant_type: "authorization_code",
+      }),
+    });
+    if (!tokenRes.ok) {
+      redirect(res, "/#google=erro");
+      return;
+    }
+    const tokenData = await tokenRes.json();
+    const infoRes = await fetch("https://openidconnect.googleapis.com/v1/userinfo", {
+      headers: { Authorization: `Bearer ${tokenData.access_token}` },
+    });
+    if (!infoRes.ok) {
+      redirect(res, "/#google=erro");
+      return;
+    }
+    const profile = await infoRes.json();
+    const googleId = String(profile.sub ?? "");
+    const email = String(profile.email ?? "").trim().toLowerCase();
+    if (!googleId || !email || profile.email_verified === false) {
+      redirect(res, "/#google=erro");
+      return;
+    }
+    let user = await get("SELECT * FROM users WHERE google_id = ?", [googleId]);
+    if (!user) {
+      user = await get("SELECT * FROM users WHERE email = ?", [email]);
+      if (user) {
+        // Conta de e-mail já existente: vincula o Google a ela.
+        await run("UPDATE users SET google_id = ? WHERE id = ?", [googleId, user.id]);
+      } else {
+        const name = String(profile.name ?? email.split("@")[0] ?? "Usuário").slice(0, 80);
+        user = await createAccount({ name, email, passwordHash: "", googleId });
+      }
+    }
+    if (user.locked_until && user.locked_until > Date.now()) {
+      redirect(res, "/#google=bloqueado");
+      return;
+    }
+    const token = await createSession(user.id);
+    const payload = encodeURIComponent(
+      JSON.stringify({ token, user: publicUser(user) }),
+    );
+    redirect(res, `/#google=${payload}`);
+  } catch {
+    redirect(res, "/#google=erro");
+  }
+}
+
+// ---------- servidor HTTP ----------
+
+function sendJson(res, status, data) {
+  const body = JSON.stringify(data);
+  res.writeHead(status, {
+    "Content-Type": "application/json; charset=utf-8",
+    "Content-Length": Buffer.byteLength(body),
+    "Cache-Control": "no-store",
+    "X-Content-Type-Options": "nosniff",
+    "X-Frame-Options": "DENY",
+    "Referrer-Policy": "no-referrer",
+  });
+  res.end(body);
+}
+
+function redirect(res, location) {
+  res.writeHead(302, { Location: location });
+  res.end();
+}
+
+function readBody(req) {
+  return new Promise((resolve, reject) => {
+    // Na Vercel o corpo pode já vir lido (req.body) em alguns tipos de
+    // conteúdo; nesse caso não há fluxo para ler de novo.
+    if (req.body !== undefined && req.body !== null) {
+      if (typeof req.body === "object") return resolve(req.body);
+      if (typeof req.body === "string" && req.body.length > 0) {
+        try {
+          return resolve(JSON.parse(req.body));
+        } catch {
+          return reject(httpError(400, "Conteúdo inválido."));
+        }
+      }
+      return resolve({});
+    }
+    const chunks = [];
+    let size = 0;
+    req.on("data", (chunk) => {
+      size += chunk.length;
+      if (size > 1_000_000) {
+        reject(httpError(413, "Conteúdo muito grande."));
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on("end", () => {
+      const raw = Buffer.concat(chunks).toString("utf8");
+      if (!raw) return resolve({});
+      try {
+        resolve(JSON.parse(raw));
+      } catch {
+        reject(httpError(400, "Conteúdo inválido."));
+      }
+    });
+    req.on("error", reject);
+  });
+}
+
+const MIME = {
+  ".html": "text/html; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".js": "text/javascript; charset=utf-8",
+  ".json": "application/json; charset=utf-8",
+  ".png": "image/png",
+  ".webp": "image/webp",
+  ".svg": "image/svg+xml",
+  ".ico": "image/x-icon",
+  ".txt": "text/plain; charset=utf-8",
+};
+
+function serveStatic(req, res, pathname) {
+  let rel = pathname === "/" ? "index.html" : pathname.slice(1);
+  rel = normalize(rel).replace(/^(\.\.[/\\])+/, "");
+  let file = join(PUBLIC_DIR, rel);
+  if (!existsSync(file) || !statSync(file).isFile()) {
+    // SPA: qualquer caminho desconhecido devolve o app.
+    file = join(PUBLIC_DIR, "index.html");
+    rel = "index.html";
+  }
+  const body = readFileSync(file);
+  res.writeHead(200, {
+    "Content-Type": MIME[extname(rel)] ?? "application/octet-stream",
+    "Content-Length": body.length,
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "no-referrer",
+  });
+  res.end(body);
+}
+
+// Ponto de entrada único: usado pelo servidor comum (server/index.mjs) e
+// pela função da Vercel (api/index.js). O banco é preparado na primeira
+// requisição (ensureDb), porque na Vercel não existe etapa de "ligar".
+export async function handleRequest(req, res) {
+  try {
+    await ensureDb();
+    const url = new URL(req.url ?? "/", "http://localhost");
+    const pathname = url.pathname;
+    if (pathname === "/auth/google") return void (await googleAuth(req, res));
+    if (pathname === "/auth/google/callback") return void (await googleCallback(req, res, url.searchParams));
+    if (pathname.startsWith("/api/")) {
+      for (const r of routes) {
+        if (r.method !== req.method) continue;
+        const m = r.regex.exec(pathname);
+        if (!m) continue;
+        const params = {};
+        r.keys.forEach((k, i) => { params[k] = decodeURIComponent(m[i + 1]); });
+        const body = req.method === "POST" ? await readBody(req) : {};
+        return void (await r.handler(req, res, body, url.searchParams, params));
+      }
+      return sendJson(res, 404, { error: "Rota não encontrada." });
+    }
+    if (req.method !== "GET") return sendJson(res, 405, { error: "Método não permitido." });
+    serveStatic(req, res, pathname);
+  } catch (e) {
+    const status = e && typeof e === "object" && "status" in e ? e.status : 500;
+    if (status === 500) console.error(e);
+    try {
+      sendJson(res, status, { error: e instanceof Error ? e.message : "Erro inesperado. Tente de novo." });
+    } catch {
+      // A resposta já tinha começado (ex.: arquivo estático): nada a fazer.
+    }
+  }
+}
+
+// Só para o log de abertura do servidor comum.
+export function dbModeLabel() {
+  return usingPostgres ? "Postgres (DATABASE_URL)" : "SQLite local";
+}
