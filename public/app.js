@@ -872,11 +872,10 @@ const PLAN_PRICES = { pro: 19.9, ultra: 34.9 };
 const MATERIAL_PRICE = 10;
 
 async function openPix() {
-  const [settings, dash, mpStatus, publicPix] = await Promise.all([
+  const [settings, dash, mpStatus] = await Promise.all([
     api("/api/settings"),
     api("/api/dashboard"),
     api("/api/mp/status").catch(() => ({ connected: false })),
-    api("/api/public/pix-key").catch(() => ({ pixKey: "" })),
   ]);
   let tier = "pro";
   let material = false;
@@ -887,7 +886,6 @@ async function openPix() {
   let mpCopied = false;
   let mpTimer = null;
   const mpConnected = mpStatus.connected === true;
-  const pixKey = (publicPix.pixKey || "").trim();
   function stopMpPoll() {
     if (mpTimer) { clearInterval(mpTimer); mpTimer = null; }
   }
@@ -1001,25 +999,14 @@ async function openPix() {
         <p>Plano <b>${planName}</b>${material ? " + material Como vender sites com IA" : ""} · Total: <b>${brl(total())}</b></p>
         ${mpHtml}
         ${mpPaid ? "" : `
+        ${!mpConnected ? `
         <div class="card" style="margin-top:12px">
-          <h3 class="font-display" style="margin:0 0 6px">${mpConnected ? "Ou pague direto na chave Pix (confirmação manual)" : "Como pagar com Pix"}</h3>
-          ${pixKey ? `
-            <p style="font-weight:600;font-size:14px;margin-bottom:4px">Chave Pix</p>
-            <p><code class="k" style="font-size:16px">${esc(pixKey)}</code></p>
-            <button type="button" class="btn btn-navy" id="pix-copy">Copiar chave Pix</button>
-            <p class="small muted">Pague no aplicativo do seu banco usando essa chave e o valor exato de ${brl(total())}.</p>`
-          : `<p class="small">A chave Pix ainda não foi configurada. Fale com o suporte na tela Ajuda, dentro do app, para receber a chave.</p>`}
-        </div>
-        <p id="pix-error" class="error" role="alert" hidden></p>
-        <p id="pix-done" class="ok-msg" hidden>Pedido enviado. O administrador confere o Pix no extrato do banco dele (nome, valor e horário) e libera seu acesso. Você vê o aviso aqui no Início.</p>
+          <h3 class="font-display" style="margin:0 0 6px">Pagamento por Pix em ativação</h3>
+          <p class="small" style="margin:0">O pagamento por Pix está sendo ativado. Volte em instantes ou fale com o suporte na tela Ajuda, dentro do app.</p>
+        </div>` : ""}
         <div class="row" style="margin-top:12px">
           <button type="button" class="btn btn-ghost" id="pix-back2">Voltar</button>
-          <button type="button" class="btn btn-green" id="pix-paid">Já paguei</button>
         </div>
-        <details style="margin-top:14px">
-          <summary class="small">Como o pagamento é processado</summary>
-          <p class="small">Você paga por Pix direto para a chave acima. Depois de tocar em Já paguei, o pedido vai para o administrador, que confere nome, valor e horário no extrato do próprio banco. Só depois dessa confirmação o plano é liberado. Nenhuma liberação é automática.</p>
-        </details>
         <p class="small" style="margin-top:10px">Dúvidas? Fale com o suporte na tela Ajuda, dentro do app.</p>`}`;
     }
     openModal(`<div>${inner}</div>`);
@@ -1076,30 +1063,6 @@ async function openPix() {
         $("#modal-root").dataset.payerDoc = form.dataset.payerDoc;
       });
     }
-    const copy = $("#pix-copy");
-    if (copy) copy.addEventListener("click", async () => {
-      try { await navigator.clipboard.writeText(pixKey); toast("Chave Pix copiada."); }
-      catch { toast("Não foi possível copiar. Selecione a chave e copie manualmente."); }
-    });
-    const paid = $("#pix-paid");
-    if (paid) paid.addEventListener("click", async () => {
-      const errEl = $("#pix-error");
-      try {
-        paid.disabled = true;
-        await post("/api/payment-requests", {
-          tier, material,
-          payerName: $("#modal-root").dataset.payerName || user.name,
-          payerPhone: $("#modal-root").dataset.payerPhone || "",
-        });
-        $("#pix-done").hidden = false;
-        paid.hidden = true;
-        toast("Pedido de liberação enviado.");
-      } catch (e) {
-        paid.disabled = false;
-        errEl.textContent = e.message;
-        errEl.hidden = false;
-      }
-    });
     const mpGen = $("#mp-generate");
     if (mpGen) mpGen.addEventListener("click", async () => {
       mpGen.disabled = true;
@@ -1406,7 +1369,7 @@ async function renderAdminSaldo() {
       </section>
       <section class="card">
         <h3 class="font-display">Chave Pix do saque</h3>
-        <p class="small">${d.pixKey ? `Chave atual: ${esc(d.pixKey)}. É para ela que o saque vai e é a mesma chave mostrada na tela de pagamento.` : "Nenhuma chave cadastrada ainda."} Por segurança, a troca só acontece aqui, com a sua senha. Nem a tela de perfil troca essa chave sem senha.</p>
+        <p class="small">${d.pixKey ? `Chave atual: ${esc(d.pixKey)}. É para ela que o saque vai. Ela não aparece para os compradores.` : "Nenhuma chave cadastrada ainda."} Por segurança, a troca só acontece aqui, com a sua senha. Nem a tela de perfil troca essa chave sem senha.</p>
         <label for="mp-new-pix">Nova chave Pix</label>
         <input type="text" id="mp-new-pix" maxlength="140" placeholder="CPF, e-mail, celular ou chave aleatória" value="${esc(newPixKey)}">
         <label for="mp-pix-password">Sua senha de administrador</label>
