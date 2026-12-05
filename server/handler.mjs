@@ -302,6 +302,191 @@ async function createAccount({ name, email, passwordHash, googleId }) {
   return get("SELECT * FROM users WHERE id = ?", [userId]);
 }
 
+function brlFormat(v) {
+  return Number(v).toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
+}
+
+// ---------- Mercado Pago ----------
+// Integração real com a API oficial (https://api.mercadopago.com):
+// - cobrança Pix: POST /v1/payments (payment_method_id "pix"), que devolve
+//   qr_code (copia e cola) e qr_code_base64 em point_of_interaction;
+// - confirmação: GET /v1/payments/{id} até o status virar "approved";
+// - saldo: GET /users/me e GET /users/{id}/mercadopago_account/balance;
+// - saque Pix: POST /v1/payouts com transactions[].type = "pix".
+// O Access Token fica guardado só no servidor (tabela mp_settings) e nunca é
+// devolvido inteiro a nenhuma tela: as rotas expõem apenas "conectado" e uma
+// dica mascarada. Sem token, tudo responde "não conectado" e o fluxo manual
+// (chave Pix direta + pedido de liberação) segue funcionando como antes.
+
+async function mpRequest({ method, path, accessToken, bodyJson, idempotencyKey }) {
+  const headers = {
+    Authorization: `Bearer ${accessToken}`,
+    "Content-Type": "application/json",
+    Accept: "application/json",
+  };
+  if (idempotencyKey) headers["X-Idempotency-Key"] = idempotencyKey;
+  try {
+    const res = await fetch(`https://api.mercadopago.com${path}`, {
+      method,
+      headers,
+      body: method === "POST" ? (bodyJson ?? "{}") : undefined,
+      signal: AbortSignal.timeout(25000),
+    });
+    const text = await res.text();
+    return { status: res.status, bodyText: text.slice(0, 200000) };
+  } catch (err) {
+    // Sem rede ou tempo esgotado: devolve status 0 e o motivo no corpo, para
+    // a rota traduzir em mensagem honesta em vez de fingir sucesso.
+    return {
+      status: 0,
+      bodyText: JSON.stringify({
+        message: err instanceof Error ? err.message : "Falha de rede ao falar com o Mercado Pago.",
+      }),
+    };
+  }
+}
+
+async function loadMpToken() {
+  const row = await get("SELECT access_token FROM mp_settings WHERE id = 1");
+  return row?.access_token ?? "";
+}
+
+async function saveMpToken(accessToken) {
+  const existing = await get("SELECT id FROM mp_settings WHERE id = 1");
+  if (existing) {
+    await run("UPDATE mp_settings SET access_token = ? WHERE id = 1", [accessToken]);
+  } else {
+    await run("INSERT INTO mp_settings (id, access_token) VALUES (1, ?)", [accessToken]);
+  }
+}
+
+// Dica mascarada do token: tipo (TEST/APP_USR) + últimos 4 caracteres. Nunca o
+// token inteiro, para a tela do administrador não virar um vazamento.
+function mpTokenHint(token) {
+  if (!token) return "";
+  const kind = token.startsWith("TEST-")
+    ? "Token de teste"
+    : token.startsWith("APP_USR-")
+      ? "Token de produção"
+      : "Token";
+  return `${kind} ••••${token.slice(-4)}`;
+}
+
+function parseMpJson(text) {
+  try {
+    const value = JSON.parse(text);
+    if (value && typeof value === "object" && !Array.isArray(value)) return value;
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function mpErrorMessage(status, body, fallback) {
+  if (status === 0) return "Não foi possível falar com o Mercado Pago agora. Tente de novo em instantes.";
+  const raw = body?.message ?? body?.error;
+  const msg = typeof raw === "string" && raw.trim() ? raw.trim() : "";
+  if (status === 401 || status === 403) {
+    return "O Mercado Pago recusou o Access Token. Confira se ele está certo e é o de produção.";
+  }
+  return msg ? `${fallback} (Mercado Pago: ${msg})` : fallback;
+}
+
+// Libera o plano na conta (30 dias, limites do plano), igual à confirmação
+// manual do administrador, mas disparada pela confirmação do Mercado Pago.
+async function activatePlanForUser(userId, tier, material) {
+  const now = Date.now();
+  await run(
+    "UPDATE users SET plan = 'active', plan_tier = ?, plan_material = ?, plan_activated_at = ?, plan_expires_at = ? WHERE id = ?",
+    [tier, material ? 1 : 0, now, now + PLAN_MS, userId],
+  );
+}
+
+async function fetchMpBalance(accessToken) {
+  const meRes = await mpRequest({ method: "GET", path: "/users/me", accessToken });
+  const meJson = parseMpJson(meRes.bodyText);
+  const mpUserId = meJson && typeof meJson.id === "number" ? meJson.id : null;
+  if (meRes.status !== 200 || mpUserId === null) {
+    throw new Error(
+      mpErrorMessage(meRes.status, meJson, "Não foi possível identificar a conta do Mercado Pago."),
+    );
+  }
+  const balRes = await mpRequest({
+    method: "GET",
+    path: `/users/${mpUserId}/mercadopago_account/balance`,
+    accessToken,
+  });
+  const bal = parseMpJson(balRes.bodyText);
+  if (balRes.status !== 200 || !bal) {
+    throw new Error(
+      mpErrorMessage(balRes.status, bal, "Não foi possível ler o saldo do Mercado Pago."),
+    );
+  }
+  const toCents = (v) =>
+    typeof v === "number" && Number.isFinite(v) ? Math.round(v * 100) : 0;
+  return {
+    totalCents: toCents(bal.total_amount),
+    availableCents: toCents(bal.available_balance),
+    unavailableCents: toCents(bal.unavailable_balance),
+  };
+}
+
+// Tipo da chave Pix para a API de Payouts (EMAIL, CPF, CNPJ, PHONE ou
+// PIX_CODE). CPF e CNPJ são conferidos pelos dígitos verificadores; celular é
+// DDD válido + 9 dígitos começando com 9; o resto é chave aleatória (EVP).
+function isValidCpf(digits) {
+  if (!/^\d{11}$/.test(digits) || /^(\d)\1{10}$/.test(digits)) return false;
+  const check = (upto) => {
+    let sum = 0;
+    for (let i = 0; i < upto; i++) sum += Number(digits[i]) * (upto + 1 - i);
+    const rest = (sum * 10) % 11;
+    return (rest === 10 ? 0 : rest) === Number(digits[upto]);
+  };
+  return check(9) && check(10);
+}
+
+function isValidCnpj(digits) {
+  if (!/^\d{14}$/.test(digits) || /^(\d)\1{13}$/.test(digits)) return false;
+  const check = (upto) => {
+    let sum = 0;
+    let weight = upto - 7;
+    for (let i = 0; i < upto; i++) {
+      sum += Number(digits[i]) * weight;
+      weight = weight === 2 ? 9 : weight - 1;
+    }
+    const rest = sum % 11;
+    return (rest < 2 ? 0 : 11 - rest) === Number(digits[upto]);
+  };
+  return check(12) && check(13);
+}
+
+function detectPixKeyType(key) {
+  const trimmed = String(key).trim();
+  if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmed)) return "EMAIL";
+  const digits = trimmed.replace(/\D/g, "");
+  if (digits.length === 14 && isValidCnpj(digits)) return "CNPJ";
+  if (digits.length === 11) {
+    if (isValidCpf(digits)) return "CPF";
+    const ddd = Number(digits.slice(0, 2));
+    if (ddd >= 11 && ddd <= 99 && digits.charAt(2) === "9") return "PHONE";
+    return "CPF";
+  }
+  if (digits.length === 14) return "CNPJ";
+  return "PIX_CODE";
+}
+
+function mergeMpWithdrawal(w) {
+  return {
+    id: w.id,
+    amountCents: w.amount_cents,
+    pixKey: w.pix_key,
+    pixKeyType: w.pix_key_type,
+    status: w.status,
+    detail: w.detail,
+    createdAt: new Date(w.created_at).toISOString(),
+  };
+}
+
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 function checkEmail(email) {
   if (!EMAIL_RE.test(email) || email.length > 120) throw httpError(400, "E-mail inválido.");
@@ -385,6 +570,10 @@ route("GET", "/api/me", async (req, res) => {
       planMaterial: user.plan_material === 1,
       planExpiresAt: info.expiresAt ? new Date(info.expiresAt).toISOString() : null,
       planExpired: info.expired,
+      // Contas que entraram pelo Google ainda não têm senha: a tela de
+      // Segurança usa isto para oferecer "Definir senha" em vez de
+      // "Trocar senha" (a senha é pedida para conectar o Mercado Pago e sacar).
+      hasPassword: !!user.password_hash,
     },
     sessionExpiresAt: new Date(user.session_expires_at).toISOString(),
   });
@@ -394,10 +583,16 @@ route("POST", "/api/change-password", async (req, res, body) => {
   const { user, token } = await requireUser(req);
   const currentPassword = String(body.currentPassword ?? "");
   const newPassword = String(body.newPassword ?? "");
-  if (!user.password_hash || !verifyPassword(currentPassword, user.password_hash)) {
-    throw httpError(400, "A senha atual está incorreta.");
+  if (user.password_hash) {
+    // Conta com senha: a senha atual precisa conferir, como antes.
+    if (!verifyPassword(currentPassword, user.password_hash)) {
+      throw httpError(400, "A senha atual está incorreta.");
+    }
+    if (newPassword === currentPassword) throw httpError(400, "A nova senha precisa ser diferente da atual.");
   }
-  if (newPassword === currentPassword) throw httpError(400, "A nova senha precisa ser diferente da atual.");
+  // Conta sem senha (entrou pelo Google): define a senha pela primeira vez,
+  // sem pedir a atual, que não existe. A sessão já prova quem é o dono da
+  // conta, e a senha nova passa pelas mesmas regras de força.
   checkPasswordLen(newPassword);
   assertStrongPassword(newPassword, user.email, user.name);
   await run(
@@ -768,12 +963,33 @@ route("GET", "/api/settings", async (req, res) => {
   });
 });
 
+// Chave Pix do administrador para a tela de pagamento: quem compra paga
+// no Pix do dono do site, não na própria chave. (Antes, o modal de
+// pagamento lia /api/settings de quem estava comprando, então o comprador
+// nunca via a chave do João.) Exige login, mas devolve só a chave.
+route("GET", "/api/public/pix-key", async (req, res) => {
+  await requireUser(req);
+  const adminRow = await get("SELECT id FROM users WHERE is_admin = 1 ORDER BY id ASC LIMIT 1");
+  const row = adminRow ? await get("SELECT pix_key FROM account_settings WHERE user_id = ?", [adminRow.id]) : null;
+  sendJson(res, 200, { pixKey: row?.pix_key ?? "" });
+});
+
 route("POST", "/api/settings", async (req, res, body) => {
   const { user } = await requireUser(req);
   const businessName = String(body.businessName ?? "").trim().slice(0, 80);
   const supportEmail = String(body.supportEmail ?? "").trim().slice(0, 120);
   const pixKey = String(body.pixKey ?? "").trim().slice(0, 140);
   if (supportEmail && !EMAIL_RE.test(supportEmail)) throw httpError(400, "E-mail de suporte inválido.");
+  // Segurança do saque: a chave Pix do administrador é o destino do
+  // dinheiro, então ela só muda na área do Administrador, na aba Saldo,
+  // confirmando com a senha da conta dele. Salvar o perfil com a mesma
+  // chave continua normal.
+  if (user.is_admin === 1) {
+    const stored = await get("SELECT pix_key FROM account_settings WHERE user_id = ?", [user.id]);
+    if (pixKey !== (stored?.pix_key ?? "")) {
+      throw httpError(400, "A sua chave Pix só pode ser trocada na área do Administrador, na aba Saldo, confirmando com a sua senha.");
+    }
+  }
   let supportWhatsapp = "";
   if (String(body.supportWhatsapp ?? "").trim()) {
     const normalized = normalizePhone(String(body.supportWhatsapp));
@@ -844,6 +1060,267 @@ route("GET", "/api/my-payment-requests", async (req, res) => {
   const { user } = await requireUser(req);
   const rows = await all("SELECT * FROM payment_requests WHERE user_id = ? ORDER BY id DESC", [user.id]);
   sendJson(res, 200, { requests: rows.map((r) => mergePayment(r, user)) });
+});
+
+// ---------- Mercado Pago ----------
+
+route("GET", "/api/mp/status", async (req, res) => {
+  await requireUser(req);
+  const accessToken = await loadMpToken();
+  sendJson(res, 200, { connected: accessToken.trim().length > 0 });
+});
+
+route("POST", "/api/mp/pix", async (req, res, body) => {
+  const { user } = await requireUser(req);
+  if (planInfoOf(user).active) {
+    throw httpError(400, "Seu plano já está ativo e dentro da validade. Se quiser renovar, fale com o suporte.");
+  }
+  const accessToken = await loadMpToken();
+  if (!accessToken) {
+    throw httpError(400, "O Mercado Pago ainda não está conectado. Use a chave Pix direta nesta tela.");
+  }
+  const tier = body.tier === "ultra" ? "ultra" : "pro";
+  const material = body.material === true;
+  const payerName = String(body.payerName ?? "").trim().slice(0, 80);
+  if (payerName.length < 2) throw httpError(400, "Escreva seu nome completo para gerar o Pix.");
+  const docDigits = String(body.payerDoc ?? "").replace(/\D/g, "");
+  if (docDigits.length !== 11 && docDigits.length !== 14) {
+    throw httpError(400, "Confira o CPF ou CNPJ: são 11 dígitos (CPF) ou 14 dígitos (CNPJ).");
+  }
+  const payerPhone = String(body.payerPhone ?? "").trim().slice(0, 30);
+  const totalCents = PLAN_TOTAL_CENTS[tier] + (material ? MATERIAL_CENTS : 0);
+  // O CPF ou CNPJ vai só para o Mercado Pago gerar a cobrança e não fica
+  // guardado no WebHunter: a tabela mp_payments não tem coluna de documento.
+  const info = await run(
+    "INSERT INTO mp_payments (user_id, tier, material, total_cents, payer_name, payer_phone, status, created_at) VALUES (?, ?, ?, ?, ?, ?, 'criando', ?)",
+    [user.id, tier, material ? 1 : 0, totalCents, payerName, payerPhone, Date.now()],
+    { returningId: true },
+  );
+  const rowId = Number(info.lastInsertRowid);
+  if (!rowId) throw httpError(400, "Não foi possível gerar o Pix. Tente de novo.");
+  const firstName = payerName.split(/\s+/)[0] ?? payerName;
+  const idem = randomBytes(32).toString("hex");
+  const mpRes = await mpRequest({
+    method: "POST",
+    path: "/v1/payments",
+    accessToken,
+    idempotencyKey: idem,
+    bodyJson: JSON.stringify({
+      transaction_amount: totalCents / 100,
+      description: `WebHunter plano ${tier === "ultra" ? "Ultra" : "Pro"} 30 dias${material ? " + material Como vender sites com IA" : ""}`,
+      payment_method_id: "pix",
+      external_reference: `webhunter-mp-${rowId}`,
+      payer: {
+        email: user.email,
+        first_name: firstName,
+        identification: {
+          type: docDigits.length === 11 ? "CPF" : "CNPJ",
+          number: docDigits,
+        },
+      },
+    }),
+  });
+  const json = parseMpJson(mpRes.bodyText);
+  const poi = json && typeof json.point_of_interaction === "object" && json.point_of_interaction !== null
+    ? json.point_of_interaction
+    : null;
+  const td = poi && typeof poi.transaction_data === "object" && poi.transaction_data !== null
+    ? poi.transaction_data
+    : null;
+  const qrCode = typeof td?.qr_code === "string" ? td.qr_code : "";
+  const qrCodeBase64 = typeof td?.qr_code_base64 === "string" ? td.qr_code_base64 : "";
+  const ticketUrl = typeof td?.ticket_url === "string" ? td.ticket_url : "";
+  const mpId = json && (typeof json.id === "number" || typeof json.id === "string") ? String(json.id) : "";
+  if (mpRes.status !== 201 || !mpId || !qrCode) {
+    await run("UPDATE mp_payments SET status = 'falhou' WHERE id = ?", [rowId]);
+    throw httpError(400, mpErrorMessage(mpRes.status, json, "O Mercado Pago não gerou a cobrança Pix."));
+  }
+  await run("UPDATE mp_payments SET status = 'pendente', mp_payment_id = ? WHERE id = ?", [mpId, rowId]);
+  sendJson(res, 200, { id: rowId, qrCode, qrCodeBase64, ticketUrl, totalCents });
+});
+
+route("POST", "/api/mp/pix/:id/check", async (req, res, _body, _query, params) => {
+  const { user } = await requireUser(req);
+  const payment = await get("SELECT * FROM mp_payments WHERE id = ?", [Number(params.id)]);
+  if (!payment || payment.user_id !== user.id) {
+    throw httpError(404, "Cobrança não encontrada nesta conta.");
+  }
+  if (payment.status === "aprovado") {
+    return sendJson(res, 200, { status: "aprovado", planActive: planInfoOf(user).active });
+  }
+  if (!payment.mp_payment_id) {
+    return sendJson(res, 200, { status: payment.status, planActive: false });
+  }
+  const accessToken = await loadMpToken();
+  if (!accessToken) return sendJson(res, 200, { status: payment.status, planActive: false });
+  const mpRes = await mpRequest({
+    method: "GET",
+    path: `/v1/payments/${payment.mp_payment_id}`,
+    accessToken,
+  });
+  const json = parseMpJson(mpRes.bodyText);
+  if (mpRes.status !== 200 || !json) {
+    // Falha de consulta não muda nada: segue pendente e a tela tenta de novo.
+    return sendJson(res, 200, { status: payment.status, planActive: planInfoOf(user).active });
+  }
+  const mpStatus = typeof json.status === "string" ? json.status : "";
+  if (mpStatus === "approved") {
+    const now = Date.now();
+    await run("UPDATE mp_payments SET status = 'aprovado', confirmed_at = ? WHERE id = ?", [now, payment.id]);
+    await activatePlanForUser(user.id, payment.tier, payment.material === 1);
+    // Entra no histórico de vendas do administrador como pedido confirmado,
+    // para a receita e a aba Pagamentos contarem também o que veio do
+    // Mercado Pago.
+    await run(
+      "INSERT INTO payment_requests (user_id, payer_name, payer_phone, tier, material, total_cents, status, decided_at, decided_by, created_at) VALUES (?, ?, ?, ?, ?, ?, 'confirmado', ?, NULL, ?)",
+      [user.id, payment.payer_name, payment.payer_phone, payment.tier, payment.material, payment.total_cents, now, now],
+    );
+    return sendJson(res, 200, { status: "aprovado", planActive: true });
+  }
+  if (mpStatus === "cancelled" || mpStatus === "refunded" || mpStatus === "charged_back") {
+    await run("UPDATE mp_payments SET status = 'cancelado' WHERE id = ?", [payment.id]);
+    return sendJson(res, 200, { status: "cancelado", planActive: false });
+  }
+  if (mpStatus === "expired") {
+    await run("UPDATE mp_payments SET status = 'expirado' WHERE id = ?", [payment.id]);
+    return sendJson(res, 200, { status: "expirado", planActive: false });
+  }
+  sendJson(res, 200, { status: "pendente", planActive: planInfoOf(user).active });
+});
+
+route("GET", "/api/admin/mp", async (req, res) => {
+  const { user: admin } = await requireAdmin(req);
+  const accessToken = await loadMpToken();
+  const settingsRow = await get("SELECT pix_key FROM account_settings WHERE user_id = ?", [admin.id]);
+  const withdrawalRows = await all("SELECT * FROM mp_withdrawals ORDER BY id DESC LIMIT 50");
+  let balance = null;
+  let balanceError = null;
+  if (accessToken) {
+    try {
+      balance = await fetchMpBalance(accessToken);
+    } catch (e) {
+      balanceError = e instanceof Error ? e.message : "Não foi possível ler o saldo do Mercado Pago.";
+    }
+  }
+  sendJson(res, 200, {
+    connected: accessToken.trim().length > 0,
+    tokenHint: mpTokenHint(accessToken),
+    balanceCents: balance ? balance.totalCents : null,
+    availableCents: balance ? balance.availableCents : null,
+    unavailableCents: balance ? balance.unavailableCents : null,
+    balanceError,
+    pixKey: settingsRow?.pix_key ?? "",
+    withdrawals: withdrawalRows.map(mergeMpWithdrawal),
+  });
+});
+
+route("POST", "/api/admin/mp/token", async (req, res, body) => {
+  const { user: admin } = await requireAdmin(req);
+  const password = String(body.password ?? "");
+  if (!verifyPassword(password, admin.password_hash)) {
+    throw httpError(400, "Senha incorreta. O Mercado Pago não foi alterado.");
+  }
+  const newToken = String(body.accessToken ?? "").trim();
+  if (newToken) {
+    if (newToken.length < 20 || /\s/.test(newToken)) {
+      throw httpError(400, "Esse Access Token não parece válido. Copie o token inteiro do painel do Mercado Pago.");
+    }
+    // Testa o token na API antes de guardar: token errado não conecta.
+    const test = await mpRequest({ method: "GET", path: "/users/me", accessToken: newToken });
+    const testJson = parseMpJson(test.bodyText);
+    if (test.status !== 200 || !testJson || typeof testJson.id !== "number") {
+      throw httpError(400, mpErrorMessage(test.status, testJson, "O Mercado Pago não aceitou esse Access Token."));
+    }
+  }
+  await saveMpToken(newToken);
+  sendJson(res, 200, { ok: true, connected: newToken.length > 0 });
+});
+
+route("POST", "/api/admin/mp/pix-key", async (req, res, body) => {
+  const { user: admin } = await requireAdmin(req);
+  const password = String(body.password ?? "");
+  if (!verifyPassword(password, admin.password_hash)) {
+    throw httpError(400, "Senha incorreta. A chave Pix não foi alterada.");
+  }
+  const pixKey = String(body.pixKey ?? "").trim().slice(0, 140);
+  await run(
+    `INSERT INTO account_settings (user_id, pix_key) VALUES (?, ?)
+     ON CONFLICT(user_id) DO UPDATE SET pix_key = excluded.pix_key`,
+    [admin.id, pixKey],
+  );
+  sendJson(res, 200, { ok: true });
+});
+
+route("POST", "/api/admin/mp/withdraw", async (req, res, body) => {
+  const { user: admin } = await requireAdmin(req);
+  const password = String(body.password ?? "");
+  if (!verifyPassword(password, admin.password_hash)) {
+    throw httpError(400, "Senha incorreta. Nenhum saque foi feito.");
+  }
+  const amountCents = Number(body.amountCents);
+  if (!Number.isInteger(amountCents) || amountCents < 100 || amountCents > 100_000_000) {
+    throw httpError(400, "O saque mínimo é R$ 1,00.");
+  }
+  const accessToken = await loadMpToken();
+  if (!accessToken) {
+    throw httpError(400, "Mercado Pago não conectado. Conecte o Access Token antes de sacar.");
+  }
+  const settingsRow = await get("SELECT pix_key FROM account_settings WHERE user_id = ?", [admin.id]);
+  const pixKey = (settingsRow?.pix_key ?? "").trim();
+  if (!pixKey) {
+    throw httpError(400, "Cadastre a sua chave Pix de destino antes de sacar.");
+  }
+  const balance = await fetchMpBalance(accessToken);
+  if (amountCents > balance.availableCents) {
+    throw httpError(
+      400,
+      `Saldo disponível no Mercado Pago é ${brlFormat(balance.availableCents / 100)}. Diminua o valor do saque.`,
+    );
+  }
+  const pixKeyType = detectPixKeyType(pixKey);
+  const info = await run(
+    "INSERT INTO mp_withdrawals (user_id, amount_cents, pix_key, pix_key_type, status, created_at) VALUES (?, ?, ?, ?, 'enviando', ?)",
+    [admin.id, amountCents, pixKey, pixKeyType, Date.now()],
+    { returningId: true },
+  );
+  const rowId = Number(info.lastInsertRowid);
+  if (!rowId) throw httpError(400, "Não foi possível registrar o saque. Tente de novo.");
+  const externalReference = `webhunter-saque-${rowId}`;
+  await run("UPDATE mp_withdrawals SET external_reference = ? WHERE id = ?", [externalReference, rowId]);
+  const idem = randomBytes(32).toString("hex");
+  const mpRes = await mpRequest({
+    method: "POST",
+    path: "/v1/payouts",
+    accessToken,
+    idempotencyKey: idem,
+    bodyJson: JSON.stringify({
+      external_reference: externalReference,
+      description: "Saque WebHunter",
+      transactions: [
+        {
+          description: "Saque WebHunter",
+          type: "pix",
+          pix: { type: pixKeyType, chave: pixKey },
+          amount: { currency: "BRL", value: amountCents / 100 },
+          external_reference: externalReference,
+        },
+      ],
+    }),
+  });
+  let status;
+  let detail;
+  if (mpRes.status === 202 || mpRes.status === 200 || mpRes.status === 201) {
+    status = "enviado";
+    detail = "O Mercado Pago aceitou o saque e está processando o Pix para a sua chave.";
+  } else {
+    const json = parseMpJson(mpRes.bodyText);
+    status = "falhou";
+    detail = mpErrorMessage(mpRes.status, json, "O Mercado Pago recusou o saque. Nenhum valor saiu da conta.");
+  }
+  await run("UPDATE mp_withdrawals SET status = ?, detail = ? WHERE id = ?", [status, detail, rowId]);
+  const saved = await get("SELECT * FROM mp_withdrawals WHERE id = ?", [rowId]);
+  if (!saved) throw httpError(400, "O saque foi enviado, mas não foi possível ler o registro.");
+  sendJson(res, 200, mergeMpWithdrawal(saved));
 });
 
 // ---------- administrador ----------
