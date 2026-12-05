@@ -963,17 +963,6 @@ route("GET", "/api/settings", async (req, res) => {
   });
 });
 
-// Chave Pix do administrador para a tela de pagamento: quem compra paga
-// no Pix do dono do site, não na própria chave. (Antes, o modal de
-// pagamento lia /api/settings de quem estava comprando, então o comprador
-// nunca via a chave do João.) Exige login, mas devolve só a chave.
-route("GET", "/api/public/pix-key", async (req, res) => {
-  await requireUser(req);
-  const adminRow = await get("SELECT id FROM users WHERE is_admin = 1 ORDER BY id ASC LIMIT 1");
-  const row = adminRow ? await get("SELECT pix_key FROM account_settings WHERE user_id = ?", [adminRow.id]) : null;
-  sendJson(res, 200, { pixKey: row?.pix_key ?? "" });
-});
-
 route("POST", "/api/settings", async (req, res, body) => {
   const { user } = await requireUser(req);
   const businessName = String(body.businessName ?? "").trim().slice(0, 80);
