@@ -82,7 +82,7 @@ label { font-weight: 600; font-size: 14px; }
 .linklike.strong { font-size: 16px; }
 .check-row { display: flex; gap: 8px; align-items: flex-start; font-weight: 400; margin: 4px 0 14px; }
 .check-row input { margin-top: 4px; width: 18px; height: 18px; }
-
+[hidden] { display: none !important; }
 .auth-wrap { min-height: 100vh; display: flex; align-items: flex-start; justify-content: center; padding: 28px 16px 40px; }
 .auth-inner { width: 100%; max-width: 430px; }
 .auth-card h1 { font-size: 24px; margin: 0 0 12px; }
