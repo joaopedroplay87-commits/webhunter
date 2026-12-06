@@ -96,6 +96,15 @@ label { font-weight: 600; font-size: 14px; }
 .divider::before, .divider::after { content: ""; flex: 1; border-top: 1px solid var(--border); }
 .auth-switch { text-align: center; margin-top: 16px; }
 
+/* A tela de cadastro/login é sempre branca, mesmo com o PC no modo escuro. */
+#auth-screen { background: #ffffff; color: #0b2239; }
+#auth-screen .card { background: #ffffff; border-color: #d7e0e8; color: #0b2239; }
+#auth-screen input { background: #ffffff; color: #0b2239; border-color: #d7e0e8; }
+#auth-screen .google-btn { background: #ffffff; color: #0b2239; border-color: #d7e0e8; }
+#auth-screen .hint, #auth-screen .divider { color: #5b7186; }
+#auth-screen .divider::before, #auth-screen .divider::after { border-top-color: #d7e0e8; }
+#auth-screen .check-row { color: #0b2239; }
+
 .topbar {
   position: sticky; top: 0; z-index: 40; display: flex; align-items: center; justify-content: space-between;
   background: var(--surface); border-bottom: 1px solid var(--border); padding: 10px 14px;
