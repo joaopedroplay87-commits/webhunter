@@ -527,6 +527,10 @@ async function screenHome() {
        <p class="small">O administrador não encontrou o Pix do seu último pedido no extrato. Confira o pagamento e, se estiver tudo certo, envie um novo pedido na área do Pix.</p></section>`
       : "";
   root().innerHTML = `
+    <div class="grid2">
+      <button type="button" class="btn btn-green" id="home-search">Buscar leads</button>
+      <button type="button" class="btn btn-ghost" id="home-leads">Meus leads →</button>
+    </div>
     ${planCard}
     ${paymentCard}
     <section class="card">
@@ -549,15 +553,6 @@ async function screenHome() {
       </div>
     </section>
     <section class="card">
-      <h2 class="font-display">Empresas reais no catálogo</h2>
-      <div class="grid2">
-        <div><div class="stat-num">${d.total}</div><div class="stat-label">empresas em ${d.cities.length} cidades</div></div>
-        <div><div class="stat-num">${d.withPhone}</div><div class="stat-label">com telefone real publicado</div></div>
-        <div><div class="stat-num">${d.noSite}</div><div class="stat-label">sem site</div></div>
-        <div><div class="stat-num">${d.weakSite}</div><div class="stat-label">com site fraco</div></div>
-      </div>
-    </section>
-    <section class="card">
       <h2 class="font-display">Buscar por segmento</h2>
       <div class="chips">
         ${d.segments.map((s) => `<button type="button" class="chip-btn" data-seg="${esc(s.name)}">${esc(s.name)}</button>`).join("")}
@@ -565,6 +560,10 @@ async function screenHome() {
     </section>`;
   const pixBtn = $("#home-pix");
   if (pixBtn) pixBtn.addEventListener("click", openPix);
+  const homeSearch = $("#home-search");
+  if (homeSearch) homeSearch.addEventListener("click", () => go("buscar"));
+  const homeLeads = $("#home-leads");
+  if (homeLeads) homeLeads.addEventListener("click", () => go("leads"));
   root().querySelectorAll("[data-seg]").forEach((b) =>
     b.addEventListener("click", () => go(`buscar:${b.getAttribute("data-seg")}`)),
   );
