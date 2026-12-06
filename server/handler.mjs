@@ -926,6 +926,48 @@ route("GET", "/api/dashboard", async (req, res) => {
   });
 });
 
+// Prévia da busca sem gastar cota nem salvar nada: só conta os números
+// reais do cartão de progresso da busca (lugares analisados, já salvos e
+// sem celular desta busca). Respeita o mesmo limite de buscas do plano
+// pago da busca de verdade, para o erro aparecer antes da animação.
+route("POST", "/api/search-preview", async (req, res, body) => {
+  const { user } = await requireUser(req);
+  const city = String(body.city ?? "");
+  const state = String(body.state ?? "");
+  const segments = Array.isArray(body.segments) ? body.segments.map(String).slice(0, 12) : [];
+  const info = planInfoOf(user);
+  const isTrial = !info.active;
+  if (info.active) {
+    const searchesToday = await searchesTodayCount(user.id);
+    if (searchesToday >= info.searchesPerDay) {
+      throw httpError(
+        400,
+        `Você atingiu o limite de ${info.searchesPerDay} buscas de hoje do plano ${info.tier === "ultra" ? "Ultra" : "Pro"}. O limite renova amanhã. Para buscar mais hoje, fale com o suporte.`,
+      );
+    }
+  }
+  const companies = await visibleCompanies(user.id);
+  const leadMap = await leadsByUser(user.id);
+  const discoveredCount = [...leadMap.values()].filter((l) => l.discovered_at).length;
+  let allowed = 10;
+  if (isTrial) allowed = Math.min(allowed, Math.max(0, TRIAL_LEADS - discoveredCount));
+  const matching = companies
+    .filter((c) => !city || c.city === city)
+    .filter((c) => !state || c.state === state)
+    .filter((c) => segments.length === 0 || segments.includes(c.segment));
+  const alreadySaved = matching.filter((c) => leadMap.get(c.id)?.discovered_at).length;
+  const noMobileNew = matching.filter(
+    (c) => !leadMap.get(c.id)?.discovered_at && phoneKindOf(c.phone) !== "mobile",
+  ).length;
+  const newAvailable = matching.filter((c) => !leadMap.get(c.id)?.discovered_at).length;
+  sendJson(res, 200, {
+    matching: matching.length,
+    wouldFind: Math.min(newAvailable, allowed),
+    alreadySaved,
+    noMobileNew,
+  });
+});
+
 route("POST", "/api/search", async (req, res, body) => {
   const { user } = await requireUser(req);
   const city = String(body.city ?? "");
