@@ -1345,7 +1345,8 @@ async function renderAdminSaldo() {
         <h2 class="font-display">Saldo no Mercado Pago</h2>
         ${d.balanceCents !== null ? `
           <p style="font-size:28px;font-weight:900;margin:6px 0">${brl(d.balanceCents / 100)}</p>
-          <p class="small muted">Disponível para saque: ${brl((d.availableCents ?? 0) / 100)}${d.unavailableCents !== null && d.unavailableCents > 0 ? ` · a liberar: ${brl(d.unavailableCents / 100)}` : ""}</p>`
+          <p class="small muted">Disponível para saque: ${brl((d.availableCents ?? 0) / 100)}${d.unavailableCents !== null && d.unavailableCents > 0 ? ` · a liberar: ${brl(d.unavailableCents / 100)}` : ""}</p>
+          ${d.balanceStatus === "vendas" ? `<p class="small muted">Saldo das vendas no WebHunter (vendas aprovadas menos saques enviados). O Mercado Pago não devolve o saldo por API para este token.</p>` : ""}`
         : `<p class="error" role="alert">${esc(d.balanceError || "Não foi possível ler o saldo agora.")}</p>`}
         <button type="button" class="btn btn-ghost small" id="mp-refresh">Atualizar saldo</button>
         <p class="small muted">O dinheiro fica na sua conta do Mercado Pago, não no WebHunter. Daqui você só consulta o saldo e manda o saque para a sua chave Pix.</p>
