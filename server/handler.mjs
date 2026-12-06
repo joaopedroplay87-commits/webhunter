@@ -266,6 +266,7 @@ function mergeCompany(c, lead) {
     favorite: (lead?.favorite ?? 0) === 1,
     phoneKind: phoneKindOf(phone),
     discovered: !!lead?.discovered_at,
+    discoveredAt: lead?.discovered_at ? new Date(lead.discovered_at).toISOString() : null,
   };
 }
 
@@ -879,9 +880,10 @@ route("GET", "/api/dashboard", async (req, res) => {
   for (const c of merged) {
     segMap.set(c.segment, (segMap.get(c.segment) ?? 0) + 1);
     const key = `${c.city}|${c.state}`;
-    const cur = cityMap.get(key) ?? { name: c.city, state: c.state, count: 0 };
-    cur.count++;
-    cityMap.set(key, cur);
+    // Sem contagem por cidade: a tela Buscar usa a lista só para escolher
+    // onde procurar, e a quantidade de empresas de cada cidade não aparece
+    // antes da busca (pedido do João).
+    if (!cityMap.has(key)) cityMap.set(key, { name: c.city, state: c.state });
   }
   const sends = await all("SELECT created_at FROM send_log WHERE user_id = ?", [user.id]);
   const today = new Date();
@@ -920,7 +922,7 @@ route("GET", "/api/dashboard", async (req, res) => {
     messagesRemaining: isTrial ? Math.max(0, TRIAL_MESSAGES - sends.length) : -1,
     responded: merged.filter((c) => c.status === "respondeu" || c.status === "interessado" || c.status === "fechado").length,
     segments: [...segMap.entries()].map(([name, count]) => ({ name, count })).sort((a, b) => b.count - a.count),
-    cities: [...cityMap.values()].sort((a, b) => b.count - a.count),
+    cities: [...cityMap.values()].sort((a, b) => a.state.localeCompare(b.state) || a.name.localeCompare(b.name)),
   });
 });
 
@@ -980,6 +982,16 @@ route("POST", "/api/search", async (req, res, body) => {
     await run("INSERT INTO search_log (user_id, found_count, created_at) VALUES (?, ?, ?)", [user.id, found.length, now]);
     searchesToday += 1;
   }
+  // Guarda os lugares desta busca como a "última busca" da conta: a tela
+  // de leads deixa a cidade procurada em primeiro. Busca que não encontrou
+  // nada novo não mexe na última busca guardada.
+  if (found.length > 0) {
+    const places = [...new Set(found.map((c) => `${c.city}|${c.state}`))];
+    await run(
+      "INSERT INTO last_searches (user_id, places, updated_at) VALUES (?, ?, ?) ON CONFLICT(user_id) DO UPDATE SET places = ?, updated_at = ?",
+      [user.id, JSON.stringify(places), now, JSON.stringify(places), now],
+    );
+  }
   sendJson(res, 200, {
     found,
     totalDiscovered: discoveredCount + found.length,
@@ -1013,7 +1025,17 @@ route("GET", "/api/companies", async (req, res, _body, query) => {
   if (query.get("onlyWithPhone") === "1") merged = merged.filter((c) => c.phone);
   if (query.get("onlyFavorites") === "1") merged = merged.filter((c) => c.favorite);
   if (query.get("onlyMine") === "1") merged = merged.filter((c) => !c.isReal);
-  sendJson(res, 200, { companies: merged });
+  // Lugares ("Cidade|UF") da busca mais recente da conta que encontrou
+  // leads, para a tela de leads deixar essa cidade em primeiro.
+  const lastRow = await get("SELECT places FROM last_searches WHERE user_id = ?", [user.id]);
+  let lastSearchPlaces = [];
+  try {
+    const parsed = JSON.parse(lastRow?.places ?? "[]");
+    if (Array.isArray(parsed)) lastSearchPlaces = parsed.filter((p) => typeof p === "string");
+  } catch {
+    lastSearchPlaces = [];
+  }
+  sendJson(res, 200, { companies: merged, lastSearchPlaces });
 });
 
 route("POST", "/api/leads/:companyId", async (req, res, body, _query, params) => {
