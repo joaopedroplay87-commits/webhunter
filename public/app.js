@@ -1178,14 +1178,19 @@ async function screenImport() {
   root().innerHTML = `
     <section class="card">
       <h2 class="font-display">Importar planilha (CSV)</h2>
-      <p class="small">Colunas aceitas: nome;segmento;endereco;telefone;site;situacao;cidade;uf (a primeira linha pode ser o cabeçalho). As empresas importadas ficam só na sua conta.</p>
-      <label for="csv-file">Escolher arquivo CSV</label>
-      <input type="file" id="csv-file" accept=".csv,text/csv">
+      <p class="small" style="overflow-wrap:anywhere">Colunas aceitas: nome;segmento;endereco;telefone;site;situacao;cidade;uf (a primeira linha pode ser o cabeçalho). As empresas importadas ficam só na sua conta.</p>
+      <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap">
+        <label class="btn btn-green small" for="csv-file">Escolher arquivo CSV</label>
+        <input type="file" id="csv-file" accept=".csv,text/csv" hidden>
+        <span id="csv-name" class="small">Nenhum arquivo escolhido</span>
+      </div>
       <p id="import-msg" class="small" role="status"></p>
     </section>`;
   $("#csv-file").addEventListener("change", async (e) => {
     const file = e.target.files[0];
     const msg = $("#import-msg");
+    const nameEl = $("#csv-name");
+    if (nameEl) nameEl.textContent = file ? file.name : "Nenhum arquivo escolhido";
     if (!file) return;
     try {
       const text = await file.text();
