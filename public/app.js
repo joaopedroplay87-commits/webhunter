@@ -540,7 +540,7 @@ async function screenHome() {
     <section class="card">
       <h2 class="font-display">Buscar por segmento</h2>
       <div class="chips">
-        ${d.segments.map((s) => `<button type="button" class="chip-btn" data-seg="${esc(s.name)}">${esc(s.name)} · ${s.count}</button>`).join("")}
+        ${d.segments.map((s) => `<button type="button" class="chip-btn" data-seg="${esc(s.name)}">${esc(s.name)}</button>`).join("")}
       </div>
     </section>`;
   const pixBtn = $("#home-pix");
