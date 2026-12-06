@@ -338,7 +338,7 @@ code.k { background: var(--bg); border: 1px solid var(--border); border-radius: 
 .lp-band-blue { --band: #0e3049; border-top: 1px solid #17456b; border-bottom: 1px solid #17456b; }
 .lp-band-navy { --band: #0b2239; border-top: 1px solid #16324c; border-bottom: 1px solid #16324c; }
 /* faixa AZUL VIVA (royal blue): contraste FORTE com o azul-marinho escuro */
-.lp-band-vivid { --band: #2E6BFF; border-top: 1px solid rgba(255,255,255,.25); border-bottom: 1px solid rgba(255,255,255,.25); }
+.lp-band-vivid { --band: #2E6BFF; border-top: 1px solid rgba(255,255,255,.25); border-bottom: 1px solid rgba(255,255,255,.25);background: var(--band); box-shadow: 0 0 0 100vmax var(--band); clip-path: inset(0 -100vmax); }
 .lp-band-vivid h2 { color: #fff; }
 .lp-band-vivid .lp-lead { color: #dbeafe; }
 .lp-band-vivid .lp-kicker { color: #bbf7d0; }
