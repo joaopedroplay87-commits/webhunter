@@ -318,15 +318,22 @@ function brlFormat(v) {
 // dica mascarada. Sem token, tudo responde "não conectado" e o fluxo manual
 // (chave Pix direta + pedido de liberação) segue funcionando como antes.
 
-async function mpRequest({ method, path, accessToken, bodyJson, idempotencyKey }) {
+async function mpRequest({ method, path, accessToken, bodyJson, idempotencyKey, auth }) {
   const headers = {
-    Authorization: `Bearer ${accessToken}`,
     "Content-Type": "application/json",
     Accept: "application/json",
   };
+  let urlPath = path;
+  if (auth === "query") {
+    // Estilo antigo da API: token como parâmetro de URL, sem header Bearer.
+    const sep = path.includes("?") ? "&" : "?";
+    urlPath = `${path}${sep}access_token=${encodeURIComponent(accessToken)}`;
+  } else {
+    headers.Authorization = `Bearer ${accessToken}`;
+  }
   if (idempotencyKey) headers["X-Idempotency-Key"] = idempotencyKey;
   try {
-    const res = await fetch(`https://api.mercadopago.com${path}`, {
+    const res = await fetch(`https://api.mercadopago.com${urlPath}`, {
       method,
       headers,
       body: method === "POST" ? (bodyJson ?? "{}") : undefined,
@@ -387,6 +394,12 @@ function mpErrorMessage(status, body, fallback) {
   const raw = body?.message ?? body?.error;
   const msg = typeof raw === "string" && raw.trim() ? raw.trim() : "";
   if (status === 401 || status === 403) {
+    // Mostra o motivo real devolvido pelo Mercado Pago (e o código), para o
+    // erro de saldo não esconder a causa. Só usa a mensagem genérica quando
+    // o Mercado Pago não devolve nenhuma mensagem.
+    if (msg) {
+      return `O Mercado Pago recusou o Access Token (${status}): ${msg}`;
+    }
     return "O Mercado Pago recusou o Access Token. Confira se ele está certo e é o de produção.";
   }
   return msg ? `${fallback} (Mercado Pago: ${msg})` : fallback;
@@ -411,11 +424,22 @@ async function fetchMpBalance(accessToken) {
       mpErrorMessage(meRes.status, meJson, "Não foi possível identificar a conta do Mercado Pago."),
     );
   }
-  const balRes = await mpRequest({
+  let balRes = await mpRequest({
     method: "GET",
     path: `/users/${mpUserId}/mercadopago_account/balance`,
     accessToken,
   });
+  // O endpoint de saldo é antigo e pode não aceitar o header Bearer com
+  // tokens novos: se recusar o token, tenta de novo no estilo antigo, com o
+  // token como parâmetro de URL em vez do header.
+  if (balRes.status === 401 || balRes.status === 403) {
+    balRes = await mpRequest({
+      method: "GET",
+      path: `/users/${mpUserId}/mercadopago_account/balance`,
+      accessToken,
+      auth: "query",
+    });
+  }
   const bal = parseMpJson(balRes.bodyText);
   if (balRes.status !== 200 || !bal) {
     throw new Error(
