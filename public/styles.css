@@ -336,6 +336,14 @@ code.k { background: var(--bg); border: 1px solid var(--border); border-radius: 
 .lp-band-faq { --band: #0b2239; border-top: 1px solid #16324c; border-bottom: 1px solid #16324c; }
 /* faixa azul um pouco mais clara (era verde): só para dar contraste com o azul-marinho base, quase sem mudar a cor */
 .lp-band-blue { --band: #0e3049; border-top: 1px solid #17456b; border-bottom: 1px solid #17456b; }
+.lp-band-navy { --band: #0b2239; border-top: 1px solid #16324c; border-bottom: 1px solid #16324c; }
+/* faixa AZUL VIVA (royal blue): contraste FORTE com o azul-marinho escuro */
+.lp-band-vivid { --band: #2E6BFF; border-top: 1px solid rgba(255,255,255,.25); border-bottom: 1px solid rgba(255,255,255,.25); }
+.lp-band-vivid h2 { color: #fff; }
+.lp-band-vivid .lp-lead { color: #dbeafe; }
+.lp-band-vivid .lp-kicker { color: #bbf7d0; }
+.lp-band-vivid .lp-note { color: #dbeafe; }
+.lp-band-vivid .lp-btn-ghost { border-color: rgba(255,255,255,.65); color: #fff; }
 
 .lp-section h2 { font-size: clamp(26px, 4vw, 36px); line-height: 1.15; margin: 0 0 12px; }
 .lp-lead { color: #b9cbd9; }
@@ -359,6 +367,10 @@ code.k { background: var(--bg); border: 1px solid var(--border); border-radius: 
 .lp-card p { margin: 0 0 10px; }
 .lp-card p:last-child { margin-bottom: 0; }
 .lp-card-hot { border-color: #22c55e; border-width: 2px; }
+/* cartão escuro translúcido sobre a faixa azul viva */
+.lp-card-blue { background: rgba(7, 28, 58, 0.55); border: 1px solid rgba(255,255,255,.28); border-radius: 16px; padding: 20px; box-shadow: 0 10px 28px rgba(0,0,0,.25); }
+.lp-card-blue h3 { margin: 0 0 8px; font-size: 20px; color: #fff; }
+.lp-card-blue p { margin: 0; color: #dbeafe; }
 .lp-kicker { color: #22c55e; font-weight: 700; font-size: 14px; margin: 0 0 6px; }
 .lp-kicker-dark { color: #15803d; font-weight: 700; font-size: 14px; margin: 0 0 6px; }
 .lp-pill { display: inline-block; background: #14532d; color: #bbf7d0; border-radius: 999px; padding: 4px 12px; font-size: 14px; font-weight: 700; }
@@ -368,8 +380,13 @@ code.k { background: var(--bg); border: 1px solid var(--border); border-radius: 
   display: inline-grid; place-items: center; width: 34px; height: 34px; border-radius: 50%;
   background: #22c55e; color: #04160a; font-weight: 900; font-size: 17px; margin: 0 0 10px;
 }
+/* 4 passos em fileira, sem caixa de cartão: círculo verde + selo + texto */
+.lp-how-col h3 { margin: 0 0 8px; font-size: 20px; }
+.lp-how-col p { margin: 0; }
+.lp-how-head { display: flex; align-items: center; gap: 10px; margin: 0 0 12px; }
+.lp-how-head .lp-step { margin: 0; flex: 0 0 auto; }
 
-/* estatísticas e passos da faixa verde */
+/* estatísticas e passos da faixa azul */
 .lp-stat { background: #fff; border-radius: 16px; padding: 20px; text-align: center; box-shadow: 0 10px 28px rgba(0,0,0,.18); }
 .lp-stat b { display: block; font-family: "Archivo", system-ui, sans-serif; font-size: 40px; font-weight: 900; color: #0a1f33; }
 .lp-stat span { color: #3f5468; font-weight: 600; }
@@ -378,7 +395,7 @@ code.k { background: var(--bg); border: 1px solid var(--border); border-radius: 
 .lp-step-blue p { margin: 0; color: #3f5468; }
 .lp-step-num { display: inline-flex; align-items: center; justify-content: center; width: 34px; height: 34px; border-radius: 50%; background: #0a1f33; color: #fff; font-weight: 800; font-size: 16px; margin-bottom: 10px; }
 
-/* abas da demonstração: a ativa é BRANCA com texto escuro; trocam só no clique */
+/* abas da demonstração: a ativa é BRANCA com texto escuro; trocam sozinhas a cada 5 segundos, clicar escolhe na hora */
 .lp-tabs { display: flex; width: fit-content; max-width: 100%; gap: 4px; flex-wrap: wrap; justify-content: center; margin: 18px auto 28px; background: #0a1f33; border: 1px solid #1e425f; border-radius: 999px; padding: 5px; box-shadow: 0 8px 22px rgba(0,0,0,.28); }
 .lp-tab { background: transparent; border: 0; color: #c9d8e4; border-radius: 999px; padding: 8px 16px; font-weight: 700; font-size: 15px; font-family: inherit; cursor: pointer; display: inline-flex; align-items: center; gap: 7px; white-space: nowrap; }
 .lp-tab svg { width: 16px; height: 16px; flex: 0 0 16px; }
