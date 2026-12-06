@@ -591,6 +591,7 @@ async function screenSearch() {
   let selCity = null;
   const stateName = (uf) => BRAZIL_STATES.find((s) => s.uf === uf)?.name ?? "";
   root().innerHTML = `
+  <div id="search-form-wrap">
     <section class="card">
       <h2 class="font-display">Encontrar empresas</h2>
       <p style="font-weight:600;font-size:14px;margin:10px 0 6px">Estado</p>
@@ -611,21 +612,30 @@ async function screenSearch() {
       </div>
       <button type="button" class="btn btn-green" id="search-btn" style="margin-top:16px">Buscar 10 contatos</button>
       <p class="hint" style="margin-top:8px">A busca revela empresas reais do catálogo que você ainda não encontrou. No teste grátis, o total de leads revelados é 10.</p>
-      <div id="search-progress" hidden>
-        <button type="button" class="btn btn-ghost" id="search-stop" style="width:auto"><span class="stop-square" aria-hidden="true"></span>Parar busca</button>
-        <p class="search-progress-line"><span id="search-progress-text">Procurando seus contatos: 0 de 10 contatos</span><b id="search-progress-pct">0%</b></p>
-        <div class="search-segs" id="search-segs" aria-hidden="true">${Array.from({ length: 10 }, () => '<span class="search-seg"></span>').join("")}</div>
-        <div class="search-boxes">
-          <div class="search-box"><p class="search-box-label">Leads importados</p><p class="search-box-value" id="search-imported">0</p></div>
-          <div class="search-box"><p class="search-box-label">Ignorados</p><p class="search-box-value" id="search-ignored">—</p><p class="search-box-detail" id="search-ignored-detail">calculando…</p></div>
-          <div class="search-box"><p class="search-box-label">Local</p><p class="search-box-value search-box-value-sm" id="search-local">Brasil todo</p></div>
-          <div class="search-box"><p class="search-box-label">Tempo restante</p><p class="search-box-value search-box-value-sm">alguns segundos</p><p class="search-box-detail">busca no catálogo local</p></div>
-        </div>
-        <button type="button" class="btn btn-ghost" id="search-see-leads" style="width:auto;margin-top:16px">${IC.users}Ver leads já encontrados</button>
-      </div>
       <p id="search-error" class="error" role="alert" hidden></p>
     </section>
-    <div id="search-results" style="margin-top:12px"></div>`;
+    <div id="search-results" style="margin-top:12px"></div>
+  </div>
+  <div id="search-progress" hidden>
+    <section class="card">
+      <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:12px;flex-wrap:wrap">
+        <div style="min-width:0">
+          <h2 class="font-display">Buscando clientes</h2>
+          <p class="muted" style="margin:6px 0 0">Agora: <strong id="search-now" style="color:var(--text)"></strong></p>
+        </div>
+        <button type="button" class="btn btn-ghost" id="search-stop" style="width:auto"><span class="stop-square" aria-hidden="true"></span>Parar busca</button>
+      </div>
+      <p class="search-progress-line"><span id="search-progress-text">Procurando seus contatos: 0 de 10 contatos</span><b id="search-progress-pct">0%</b></p>
+      <div class="search-segs" id="search-segs" aria-hidden="true">${Array.from({ length: 10 }, () => '<span class="search-seg"></span>').join("")}</div>
+      <div class="search-boxes">
+        <div class="search-box"><p class="search-box-label">Leads importados</p><p class="search-box-value" id="search-imported">0</p></div>
+        <div class="search-box"><p class="search-box-label">Ignorados</p><p class="search-box-value" id="search-ignored">—</p><p class="search-box-detail" id="search-ignored-detail">calculando…</p></div>
+        <div class="search-box"><p class="search-box-label">Local</p><p class="search-box-value search-box-value-sm" id="search-local">Brasil todo</p></div>
+        <div class="search-box"><p class="search-box-label">Tempo restante</p><p class="search-box-value search-box-value-sm">alguns segundos</p><p class="search-box-detail">busca no catálogo local</p></div>
+      </div>
+      <button type="button" class="btn btn-ghost" id="search-see-leads" style="width:auto;margin-top:16px">${IC.users}Ver leads já encontrados</button>
+    </section>
+  </div>`;
   const chosen = new Set(segmentParam ? [segmentParam] : []);
   root().querySelectorAll("#search-segments [data-seg]").forEach((b) =>
     b.addEventListener("click", () => {
@@ -723,8 +733,12 @@ async function screenSearch() {
     const city = selCity ? selCity.name : "";
     const state = selCity ? selCity.state : selState;
     const btn = $("#search-btn");
+    const formWrap = $("#search-form-wrap");
     const progressBox = $("#search-progress");
     btn.disabled = true;
+    // Tela própria de progresso: o formulário some e só o cartão de
+    // progresso aparece, como na versão de teste.
+    formWrap.hidden = true;
     progressBox.hidden = false;
     // Local da busca (cidade, UF; estado; ou Brasil todo).
     $("#search-local").textContent = selCity
@@ -732,6 +746,8 @@ async function screenSearch() {
       : selState
         ? `${stateName(selState)}, ${selState}`
         : "Brasil todo";
+    // "Agora: <segmento> em <cidade>", como na versão de teste.
+    $("#search-now").textContent = `${[...chosen][0] ?? "empresas"} em ${selCity ? selCity.name : selState ? stateName(selState) : "Brasil todo"}`;
     // Prévia sem gastar cota: os números reais do cartão de progresso
     // (quem a busca encontraria, quem já foi salvo e quem não tem celular).
     let preview;
@@ -739,6 +755,7 @@ async function screenSearch() {
       preview = await post("/api/search-preview", { city, state, segments: [...chosen] });
     } catch (e) {
       progressBox.hidden = true;
+      formWrap.hidden = false;
       errEl.textContent = e.message;
       errEl.hidden = false;
       btn.disabled = false;
@@ -767,9 +784,10 @@ async function screenSearch() {
       clearInterval(timer);
       try {
         const data = await post("/api/search", { city, state, segments: [...chosen], limit: Math.max(1, step) });
-        progressBox.hidden = true;
-        const box = $("#search-results");
         if (data.found.length === 0) {
+          progressBox.hidden = true;
+          formWrap.hidden = false;
+          const box = $("#search-results");
           box.innerHTML = `<section class="card"><p style="margin:0">${data.cappedByTrial
             ? "Seus 10 leads do teste grátis já foram revelados. Libere o acesso completo com Pix para continuar buscando."
             : "Nenhuma empresa nova com esses filtros. Tente outra cidade ou segmento."}</p></section>`;
@@ -780,6 +798,7 @@ async function screenSearch() {
         }
       } catch (e) {
         progressBox.hidden = true;
+        formWrap.hidden = false;
         errEl.textContent = e.message;
         errEl.hidden = false;
       } finally {

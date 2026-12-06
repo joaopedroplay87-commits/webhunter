@@ -194,7 +194,8 @@ label { font-weight: 600; font-size: 14px; }
 .progress > div { height: 100%; background: var(--accent); transition: width 0.3s; }
 
 /* ---------- tela de progresso da busca (igual à versão de teste) ---------- */
-#search-progress { margin-top: 16px; }
+/* Tela própria: substitui o formulário de Buscar durante a busca. */
+#search-progress { margin-top: 0; }
 .stop-square { display: inline-block; width: 14px; height: 14px; border: 2px solid currentColor; border-radius: 3px; }
 .search-progress-line { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; color: var(--dim); font-size: 15px; margin: 14px 0 0; }
 .search-progress-line b { color: var(--text); }
