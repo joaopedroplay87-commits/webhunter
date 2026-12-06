@@ -148,7 +148,9 @@ async function requireUser(req) {
   const auth = req.headers.authorization || "";
   const token = auth.startsWith("Bearer ") ? auth.slice(7) : "";
   const user = await userByToken(token);
-  if (!user) throw httpError(401, "Sessão expirada. Entre de novo na sua conta.");
+  // O código "session_expired" é o único 401 que significa sessão inválida:
+  // o app só desloga nesse caso, e nunca por um 401 de outro motivo.
+  if (!user) throw httpError(401, "Sessão expirada. Entre de novo na sua conta.", "session_expired");
   return { user, token };
 }
 
@@ -158,9 +160,10 @@ async function requireAdmin(req) {
   return ctx;
 }
 
-function httpError(status, message) {
+function httpError(status, message, code) {
   const e = new Error(message);
   e.status = status;
+  if (code) e.code = code;
   return e;
 }
 
@@ -1052,6 +1055,20 @@ route("POST", "/api/leads/:companyId", async (req, res, body, _query, params) =>
   sendJson(res, 200, { ok: true });
 });
 
+// Exclui o lead da lista do usuário: some de Meus leads. Se a empresa foi
+// importada por ele (não é do catálogo real), é apagada de vez.
+route("DELETE", "/api/leads/:companyId", async (req, res, _body, _query, params) => {
+  const { user } = await requireUser(req);
+  const companyId = Number(params.companyId);
+  if (!Number.isInteger(companyId) || companyId <= 0) throw httpError(400, "Empresa inválida.");
+  const info = await run("DELETE FROM user_leads WHERE user_id = ? AND company_id = ?", [user.id, companyId]);
+  const company = await get("SELECT * FROM companies WHERE id = ?", [companyId]);
+  if (company && company.owner_user_id !== null && company.owner_user_id === user.id) {
+    await run("DELETE FROM companies WHERE id = ?", [companyId]);
+  }
+  sendJson(res, 200, { ok: true, removed: info.changes > 0 ? 1 : 0 });
+});
+
 route("GET", "/api/templates", async (req, res) => {
   const { user } = await requireUser(req);
   const rows = await all("SELECT id, title, body FROM templates WHERE user_id = ? ORDER BY id", [user.id]);
@@ -1248,6 +1265,51 @@ route("POST", "/api/settings", async (req, res, body) => {
   sendJson(res, 200, { ok: true });
 });
 
+// ---------- suporte: conversas (mensagem original + respostas) ----------
+// Uma conversa é a mensagem original (support_messages) com as respostas
+// (support_replies). Status "respondida" quando a última resposta é do
+// suporte; senão, "aguardando". Mensagens antigas, gravadas antes das
+// respostas existirem, continuam aparecendo (só não têm respostas ainda).
+async function loadSupportThreads(onlyUserId) {
+  const messageRows = await all(
+    `SELECT m.*, u.name AS user_name, u.email AS user_email FROM support_messages m
+     JOIN users u ON u.id = m.user_id ORDER BY m.id DESC`,
+  );
+  const filtered = onlyUserId ? messageRows.filter((r) => r.user_id === onlyUserId) : messageRows;
+  if (filtered.length === 0) return [];
+  const ids = filtered.map((r) => r.id);
+  const replyRows = await all(
+    `SELECT * FROM support_replies WHERE message_id IN (${ids.map(() => "?").join(",")}) ORDER BY id`,
+    ids,
+  );
+  const repliesByMessage = new Map();
+  for (const r of replyRows) {
+    const list = repliesByMessage.get(r.message_id) ?? [];
+    list.push({
+      id: r.id,
+      authorRole: r.author_role,
+      body: r.body,
+      createdAt: new Date(r.created_at).toISOString(),
+    });
+    repliesByMessage.set(r.message_id, list);
+  }
+  return filtered.map((r) => {
+    const replies = repliesByMessage.get(r.id) ?? [];
+    const last = replies[replies.length - 1];
+    return {
+      id: r.id,
+      userId: r.user_id,
+      userName: r.user_name,
+      userEmail: r.user_email,
+      subject: r.subject,
+      body: r.body,
+      createdAt: new Date(r.created_at).toISOString(),
+      status: last && last.authorRole === "suporte" ? "respondida" : "aguardando",
+      replies,
+    };
+  });
+}
+
 route("POST", "/api/support", async (req, res, body) => {
   const { user } = await requireUser(req);
   const subject = String(body.subject ?? "").trim().slice(0, 120);
@@ -1258,6 +1320,39 @@ route("POST", "/api/support", async (req, res, body) => {
     [user.id, subject, text, Date.now()],
   );
   sendJson(res, 200, { ok: true });
+});
+
+// Conversas de suporte da própria conta: cada usuário só vê as suas.
+route("GET", "/api/support", async (req, res) => {
+  const { user } = await requireUser(req);
+  sendJson(res, 200, { threads: await loadSupportThreads(user.id) });
+});
+
+// Responde dentro de uma conversa: o admin responde a qualquer conversa; o
+// usuário, só às suas próprias (a separação é conferida aqui, no servidor).
+route("POST", "/api/support/:id/reply", async (req, res, body, _query, params) => {
+  const { user } = await requireUser(req);
+  const messageId = Number(params.id);
+  if (!Number.isInteger(messageId) || messageId <= 0) throw httpError(400, "Conversa inválida.");
+  const text = String(body.body ?? "").trim().slice(0, 2000);
+  if (text.length < 1) throw httpError(400, "Escreva a resposta antes de enviar.");
+  const message = await get("SELECT * FROM support_messages WHERE id = ?", [messageId]);
+  if (!message) throw httpError(404, "Essa conversa de suporte não existe mais.");
+  const isAdmin = user.is_admin === 1;
+  if (!isAdmin && message.user_id !== user.id) {
+    throw httpError(403, "Você só pode responder nas suas próprias conversas de suporte.");
+  }
+  await run(
+    "INSERT INTO support_replies (message_id, author_user_id, author_role, body, created_at) VALUES (?, ?, ?, ?, ?)",
+    [message.id, user.id, isAdmin ? "suporte" : "usuario", text, Date.now()],
+  );
+  sendJson(res, 200, { ok: true });
+});
+
+// Todas as conversas de suporte, só para o administrador ler e responder.
+route("GET", "/api/admin/support", async (req, res) => {
+  await requireAdmin(req);
+  sendJson(res, 200, { threads: await loadSupportThreads() });
 });
 
 route("POST", "/api/feedback", async (req, res, body) => {
@@ -1944,7 +2039,10 @@ export async function handleRequest(req, res) {
     const status = e && typeof e === "object" && "status" in e ? e.status : 500;
     if (status === 500) console.error(e);
     try {
-      sendJson(res, status, { error: e instanceof Error ? e.message : "Erro inesperado. Tente de novo." });
+      sendJson(res, status, {
+        error: e instanceof Error ? e.message : "Erro inesperado. Tente de novo.",
+        ...(e && typeof e === "object" && e.code ? { code: e.code } : {}),
+      });
     } catch {
       // A resposta já tinha começado (ex.: arquivo estático): nada a fazer.
     }
