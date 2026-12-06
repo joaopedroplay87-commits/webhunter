@@ -1176,19 +1176,20 @@ route("POST", "/api/import", async (req, res, body) => {
     const name = String(r.name ?? "").trim().slice(0, 160);
     if (!name) { skipped++; continue; }
     let phone = null;
+    let normalized = null;
     if (String(r.phone ?? "").trim()) {
-      const normalized = normalizePhone(String(r.phone));
+      normalized = normalizePhone(String(r.phone));
       if (!normalized) { skipped++; continue; }
       phone = `+${normalized}`;
     }
     const status =
       r.siteStatus === "site fraco" || r.siteStatus === "site próprio" ? r.siteStatus : "sem site";
     await run(
-      `INSERT INTO companies (owner_user_id, name, segment, address, phone, website, site_status, city, state, place_id, phone_source, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 'Importado pelo usuário', ?)`,
+      `INSERT INTO companies (owner_user_id, name, segment, address, phone, phone_digits, website, site_status, city, state, place_id, phone_source, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 'Importado pelo usuário', ?)`,
       [
         user.id, name, String(r.segment ?? "").slice(0, 80), String(r.address ?? "").slice(0, 240),
-        phone, String(r.website ?? "").trim() ? String(r.website).slice(0, 240) : null,
+        phone, normalized, String(r.website ?? "").trim() ? String(r.website).slice(0, 240) : null,
         status, String(r.city ?? "").slice(0, 80), String(r.state ?? "").slice(0, 2).toUpperCase(), now,
       ],
     );
