@@ -82,12 +82,14 @@
   <!-- dois cartões -->
   <section class="lp-section lp-grid2">
     <article class="lp-card">
+      <span class="lp-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.5" y2="16.5"/></svg></span>
       <p class="lp-kicker">1 · Acha e chama o cliente</p>
       <h3 class="font-display">App WebHunter</h3>
       <p class="lp-lead">Encontra comércios sem site no Google Maps e manda a sua mensagem no WhatsApp. No navegador ou no celular.</p>
       <p><span class="lp-pill">R$ 19,90 por 30 dias</span></p>
     </article>
-    <article class="lp-card">
+    <article class="lp-card lp-card-hot">
+      <span class="lp-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg></span>
       <p class="lp-kicker">2 · Cria e entrega o site</p>
       <h3 class="font-display">Como vender sites com IA</h3>
       <p class="lp-lead">Guia de vendas e 13 prompts prontos: do primeiro contato ao site no ar.</p>
@@ -96,25 +98,64 @@
   </section>
 
   <!-- demonstração -->
-  <section class="lp-section">
+  <section class="lp-section lp-band-demo">
     <p class="lp-center lp-lead">Use pelo navegador, até no celular.</p>
-    <div class="lp-tabs" aria-hidden="true">
-      <span class="lp-tab on">Buscar</span><span class="lp-tab">Revisar</span><span class="lp-tab">Enviar</span><span class="lp-tab">Conversas</span>
+    <div class="lp-tabs" role="tablist" aria-label="Demonstração do app">
+      <button type="button" class="lp-tab on" data-tab="buscar" role="tab" aria-selected="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.5" y2="16.5"/></svg>Buscar</button><button type="button" class="lp-tab" data-tab="revisar" role="tab" aria-selected="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg>Revisar</button><button type="button" class="lp-tab" data-tab="enviar" role="tab" aria-selected="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>Enviar</button><button type="button" class="lp-tab" data-tab="conversas" role="tab" aria-selected="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></svg>Conversas</button>
     </div>
-    <div class="lp-demo">
-      <h3 class="font-display">Buscar negócios</h3>
-      <p class="lp-lead">barbearia em Campinas, SP</p>
-      <div class="lp-demo-line"><span>Lendo o Google Maps</span><b>25%</b></div>
-      <div class="lp-demo-bar"><div></div></div>
-      <div class="lp-demo-row"><div><b>Barbearia Exemplo 1</b><span class="lp-lead">128 avaliações</span></div><span class="lp-tag">sem site</span></div>
-      <div class="lp-demo-row"><div><b>Barbearia Exemplo 2</b><span class="lp-lead">87 avaliações</span></div><span class="lp-tag">sem site</span></div>
-      <div class="lp-demo-row"><div><b>Barbearia Exemplo 3</b><span class="lp-lead">214 avaliações</span></div><span class="lp-tag">sem site</span></div>
-      <p class="lp-note">Demonstração com nomes de exemplo — não são empresas reais.</p>
+    <div class="lp-stage">
+      <div class="lp-panel" id="lp-panel-buscar" role="tabpanel">
+        <div class="lp-demo">
+          <h3 class="font-display">Buscar negócios</h3>
+          <p class="lp-lead">barbearia em Campinas, SP</p>
+          <div class="lp-demo-line"><span>Lendo o Google Maps</span><b>25%</b></div>
+          <div class="lp-demo-bar"><div style="width:25%"></div></div>
+          <div class="lp-demo-row"><div><b>Barbearia Navalha de Ouro</b><span class="lp-lead">212 avaliações</span></div><span class="lp-tag">sem site</span></div>
+          <div class="lp-demo-row"><div><b>Studio Corte Fino</b><span class="lp-lead">87 avaliações</span></div><span class="lp-demo-site">cortefino.com.br</span></div>
+          <div class="lp-demo-row"><div><b>Barbearia do Bairro</b><span class="lp-lead">341 avaliações</span></div><span class="lp-tag">sem site</span></div>
+          <div class="lp-demo-row"><div><b>Dom Bigode</b><span class="lp-lead">58 avaliações</span></div><span class="lp-tag">sem site</span></div>
+        </div>
+      </div>
+      <div class="lp-panel" id="lp-panel-revisar" role="tabpanel" hidden>
+        <div class="lp-demo">
+          <h3 class="font-display">Revisar a campanha</h3>
+          <p class="lp-lead">Mensagem com o nome e a cidade de cada negócio</p>
+          <div class="lp-msg">Oi! Vi a <b>Barbearia do Bairro</b> no Google e reparei que vocês ainda não têm site em Campinas. Posso te mostrar um modelo?</div>
+          <div class="lp-demo-line"><span>Lista revisada</span><b>67%</b></div>
+          <div class="lp-demo-bar"><div style="width:67%"></div></div>
+          <div class="lp-mini-grid">
+            <div class="lp-mini"><span>Contatos sem site</span><b>18</b></div>
+            <div class="lp-mini"><span>Já no bloqueio</span><b>2</b></div>
+            <div class="lp-mini"><span>Removidos por você</span><b>3</b></div>
+            <div class="lp-mini"><span>Prontos para a campanha</span><b>13</b></div>
+          </div>
+        </div>
+      </div>
+      <div class="lp-panel" id="lp-panel-enviar" role="tabpanel" hidden>
+        <div class="lp-demo">
+          <h3 class="font-display">Fila de envio</h3>
+          <p class="lp-lead">Pelo seu WhatsApp, das 9h às 18h</p>
+          <div class="lp-send-ok"><span class="lp-check-circle" aria-hidden="true">✓</span><div><b>80 de 200 enviadas hoje</b><span>Para sozinha no limite do dia</span></div></div>
+          <div class="lp-demo-line"><span>Limite diário</span><b>40%</b></div>
+          <div class="lp-demo-bar"><div style="width:40%"></div></div>
+          <p class="lp-demo-next"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>Próxima em 1 min 47 s (intervalo de 1 a 3 min)</p>
+        </div>
+      </div>
+      <div class="lp-panel" id="lp-panel-conversas" role="tabpanel" hidden>
+        <div class="lp-demo">
+          <h3 class="font-display">Conversas</h3>
+          <p class="lp-lead">Respostas no app, sem pegar o celular</p>
+          <div class="lp-conv-row"><div><b>Barbearia do Bairro</b><span>Oi, quanto fica um site?</span></div><span class="lp-tag">respondeu</span></div>
+          <div class="lp-conv-row"><div><b>Dom Bigode</b><span>Olá! Em breve retornaremos.</span></div><span class="lp-tag">automática</span></div>
+          <div class="lp-conv-row"><div><b>Navalha de Ouro</b><span>sair</span></div><span class="lp-tag lp-tag-red">⊘ bloqueado</span></div>
+          <button type="button" class="lp-btn lp-btn-green lp-btn-block" data-go-auth>Responder Barbearia do Bairro</button>
+        </div>
+      </div>
     </div>
   </section>
 
   <!-- onde usar -->
-  <section class="lp-section" id="onde-usar">
+  <section class="lp-section lp-band-b" id="onde-usar">
     <p class="lp-kicker">NOVO · Use onde estiver</p>
     <h2 class="font-display">No navegador, no celular ou no Windows</h2>
     <p class="lp-lead">É o mesmo app, com a mesma conta. Use no navegador, em qualquer computador — inclusive Windows e Mac — ou no celular. Sem instalar nada.</p>
@@ -153,7 +194,7 @@
   </section>
 
   <!-- o app -->
-  <section class="lp-section" id="app">
+  <section class="lp-section lp-band-c" id="app">
     <p class="lp-kicker">App WebHunter</p>
     <h2 class="font-display">O app que acha e aborda os clientes</h2>
     <div class="lp-grid3">
@@ -178,7 +219,7 @@
   </section>
 
   <!-- kit -->
-  <section class="lp-section" id="kit">
+  <section class="lp-section lp-band-d" id="kit">
     <p class="lp-kicker">Como vender sites com IA</p>
     <h2 class="font-display">O kit que ensina a criar, vender e entregar</h2>
     <p class="lp-lead">Tudo o que falta entre o "o cliente respondeu" e o "site no ar". Liberado na sua conta assim que o Pix cai, e fica lá para sempre.</p>
@@ -195,7 +236,7 @@
   </section>
 
   <!-- preço -->
-  <section class="lp-section" id="preco">
+  <section class="lp-section lp-band-b" id="preco">
     <h2 class="font-display">Preço</h2>
     <p class="lp-lead">Tudo por Pix, sem assinatura e sem renovação automática. Comece grátis no app: 10 contatos com WhatsApp e 10 mensagens, sem cartão.</p>
     <p><span class="lp-pill">Comprando o Pro ou o Ultra, você leva todos os prompts de sites.</span></p>
@@ -257,7 +298,7 @@
   </section>
 
   <!-- CTA final -->
-  <section class="lp-section lp-cta-final">
+  <section class="lp-section lp-cta-final lp-band-cta">
     <h2 class="font-display">Tudo pronto para o próximo cliente.</h2>
     <p class="lp-lead">Abra o app, encontre negócios sem site e use o kit para entregar.</p>
     <div class="lp-hero-cta">

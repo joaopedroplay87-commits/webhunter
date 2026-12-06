@@ -155,6 +155,21 @@ document.querySelectorAll("[data-go-auth]").forEach((b) => {
   });
 });
 
+// Abas da demonstração da landing: trocam só quando a pessoa clica.
+// Nada de troca automática.
+document.querySelectorAll(".lp-tab").forEach((t) => {
+  t.addEventListener("click", () => {
+    document.querySelectorAll(".lp-tab").forEach((x) => {
+      const on = x === t;
+      x.classList.toggle("on", on);
+      x.setAttribute("aria-selected", on ? "true" : "false");
+    });
+    document.querySelectorAll(".lp-panel").forEach((p) => {
+      p.hidden = p.id !== "lp-panel-" + t.dataset.tab;
+    });
+  });
+});
+
 $("#auth-form").addEventListener("submit", async (e) => {
   e.preventDefault();
   const err = $("#auth-error");
