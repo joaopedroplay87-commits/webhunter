@@ -256,3 +256,19 @@ code.k { background: var(--bg); border: 1px solid var(--border); border-radius: 
 .btn svg { width: 15px; height: 15px; flex: none; }
 .prompts-upgrade { border: 2px solid var(--accent); }
 .prompt-body { margin: 12px 0 0; max-height: 24rem; overflow: auto; white-space: pre-wrap; word-break: break-word; font-size: 12px; line-height: 1.6; padding: 12px; border-radius: 12px; border: 1px solid var(--border); background: var(--bg); color: var(--text); font-family: ui-monospace, monospace; }
+
+/* ---------- PC (tela larga): menu lateral fixo, sem a barra de baixo ---------- */
+@media (min-width: 900px) {
+  .bottombar { display: none; }
+  #drawer-btn { display: none; }
+  #drawer-wrap[hidden] { display: block !important; }
+  #drawer-wrap {
+    position: fixed; left: 0; right: auto; top: 0; bottom: 0; width: 280px;
+    background: var(--surface); border-right: 1px solid var(--border); z-index: 40;
+  }
+  #drawer-wrap .drawer { width: 100%; max-width: none; height: 100%; display: flex; flex-direction: column; }
+  #drawer-wrap .drawer-close { display: none; }
+  #drawer-wrap .drawer .who { margin-top: auto; }
+  .topbar, .main { margin-left: 280px; }
+  .main { max-width: 1000px; padding-bottom: 16px; }
+}
