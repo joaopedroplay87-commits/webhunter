@@ -101,6 +101,7 @@ let authMode = "register";
 
 function showAuth(errorMsg) {
   $("#app-screen").hidden = true;
+  $("#landing-screen").hidden = true;
   $("#auth-screen").hidden = false;
   const err = $("#auth-error");
   if (errorMsg) { err.textContent = errorMsg; err.hidden = false; } else { err.hidden = true; }
@@ -134,6 +135,24 @@ $("#auth-switch-btn").addEventListener("click", () => {
   authMode = authMode === "register" ? "login" : "register";
   $("#auth-error").hidden = true;
   applyAuthMode();
+});
+
+// ---------- página inicial (landing) ----------
+// Quem abre deslogado vê a landing primeiro; os botões dela levam para a
+// tela de entrar (Google ou e-mail e senha). Quem já está logado cai direto
+// no app, como antes.
+function showLanding() {
+  $("#app-screen").hidden = true;
+  $("#auth-screen").hidden = true;
+  $("#landing-screen").hidden = false;
+  window.scrollTo({ top: 0 });
+}
+document.querySelectorAll("[data-go-auth]").forEach((b) => {
+  b.addEventListener("click", () => {
+    authMode = "login";
+    showAuth();
+    window.scrollTo({ top: 0 });
+  });
 });
 
 $("#auth-form").addEventListener("submit", async (e) => {
@@ -303,6 +322,7 @@ $("#drawer-wrap").addEventListener("click", (e) => { if (e.target === e.currentT
 
 function showApp() {
   $("#auth-screen").hidden = true;
+  $("#landing-screen").hidden = true;
   $("#app-screen").hidden = false;
   renderShell();
   renderScreen();
@@ -2120,6 +2140,6 @@ async function renderAdminSupport(content) {
       renderScreen();
     } catch { /* a api já deslogou se a sessão venceu */ }
   } else {
-    showAuth();
+    showLanding();
   }
 })();
