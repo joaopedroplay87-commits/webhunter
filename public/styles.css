@@ -271,4 +271,7 @@ code.k { background: var(--bg); border: 1px solid var(--border); border-radius: 
   #drawer-wrap .drawer .who { margin-top: auto; }
   .topbar, .main { margin-left: 280px; }
   .main { max-width: 1000px; padding-bottom: 16px; }
+  .topbar .logo { display: none; }
+  .topbar { justify-content: flex-end; }
+  .prompts-grid { grid-template-columns: 1fr 1fr 1fr; }
 }
