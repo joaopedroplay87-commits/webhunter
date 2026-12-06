@@ -311,14 +311,21 @@ function brlFormat(v) {
 // - cobrança Pix: POST /v1/payments (payment_method_id "pix"), que devolve
 //   qr_code (copia e cola) e qr_code_base64 em point_of_interaction;
 // - confirmação: GET /v1/payments/{id} até o status virar "approved";
-// - saldo: GET /users/me e GET /users/{id}/mercadopago_account/balance;
+// - saldo: GET /users/me e GET /users/{id}/mercadopago_account/balance; esse
+//   endpoint antigo devolve 403 "forbidden" para tokens novos, então, quando
+//   ele recusa, o saldo vem do relatório oficial de conta (Account money /
+//   settlement report): POST /v1/account/settlement_report gera o relatório,
+//   GET /v1/account/settlement_report/task/{id} acompanha o status e
+//   GET /v1/account/settlement_report/{file_name} baixa o CSV, do qual o
+//   saldo sai do último BALANCE_AMOUNT. O saldo fica em cache no banco
+//   (tabela mp_balance_cache) por 15 minutos;
 // - saque Pix: POST /v1/payouts com transactions[].type = "pix".
 // O Access Token fica guardado só no servidor (tabela mp_settings) e nunca é
 // devolvido inteiro a nenhuma tela: as rotas expõem apenas "conectado" e uma
 // dica mascarada. Sem token, tudo responde "não conectado" e o fluxo manual
 // (chave Pix direta + pedido de liberação) segue funcionando como antes.
 
-async function mpRequest({ method, path, accessToken, bodyJson, idempotencyKey, auth }) {
+async function mpRequest({ method, path, accessToken, bodyJson, idempotencyKey, auth, maxChars }) {
   const headers = {
     "Content-Type": "application/json",
     Accept: "application/json",
@@ -336,11 +343,11 @@ async function mpRequest({ method, path, accessToken, bodyJson, idempotencyKey, 
     const res = await fetch(`https://api.mercadopago.com${urlPath}`, {
       method,
       headers,
-      body: method === "POST" ? (bodyJson ?? "{}") : undefined,
+      body: method === "POST" || method === "PUT" || method === "PATCH" ? (bodyJson ?? "{}") : undefined,
       signal: AbortSignal.timeout(25000),
     });
     const text = await res.text();
-    return { status: res.status, bodyText: text.slice(0, 200000) };
+    return { status: res.status, bodyText: text.slice(0, maxChars ?? 200000) };
   } catch (err) {
     // Sem rede ou tempo esgotado: devolve status 0 e o motivo no corpo, para
     // a rota traduzir em mensagem honesta em vez de fingir sucesso.
@@ -420,9 +427,11 @@ async function fetchMpBalance(accessToken) {
   const meJson = parseMpJson(meRes.bodyText);
   const mpUserId = meJson && typeof meJson.id === "number" ? meJson.id : null;
   if (meRes.status !== 200 || mpUserId === null) {
-    throw new Error(
+    const err = new Error(
       mpErrorMessage(meRes.status, meJson, "Não foi possível identificar a conta do Mercado Pago."),
     );
+    err.mpStatus = meRes.status;
+    throw err;
   }
   let balRes = await mpRequest({
     method: "GET",
@@ -442,9 +451,14 @@ async function fetchMpBalance(accessToken) {
   }
   const bal = parseMpJson(balRes.bodyText);
   if (balRes.status !== 200 || !bal) {
-    throw new Error(
+    const err = new Error(
       mpErrorMessage(balRes.status, bal, "Não foi possível ler o saldo do Mercado Pago."),
     );
+    err.mpStatus = balRes.status;
+    // Recusa do endpoint de saldo (401/403): o chamador pode tentar o
+    // relatório oficial em vez de desistir. Outros erros não levam a ele.
+    err.mpRefused = balRes.status === 401 || balRes.status === 403;
+    throw err;
   }
   const toCents = (v) =>
     typeof v === "number" && Number.isFinite(v) ? Math.round(v * 100) : 0;
@@ -453,6 +467,503 @@ async function fetchMpBalance(accessToken) {
     availableCents: toCents(bal.available_balance),
     unavailableCents: toCents(bal.unavailable_balance),
   };
+}
+
+// ---------- saldo pelo relatório oficial (Account money report) ----------
+//
+// O endpoint antigo de saldo (GET /users/{id}/mercadopago_account/balance)
+// devolve 403 "forbidden" para tokens novos, mesmo válidos. A documentação
+// atual do Mercado Pago trata o saldo como relatório para baixar: gera-se o
+// Account money report (settlement report) dos últimos 30 dias, acompanha-se
+// a tarefa até ficar pronta e baixa-se o CSV. O saldo é o último
+// BALANCE_AMOUNT do arquivo; o disponível sai das linhas RECORD_TYPE
+// (initial_available_balance, release e available_balance).
+// O servidor roda como função serverless, sem trabalho em segundo plano:
+// o fluxo avança em etapas dentro das chamadas normais (uma chamada gera o
+// relatório, as seguintes consultam o status e baixam quando pronto) e o
+// resultado fica em cache por 15 minutos. Saldo nunca é inventado: sem
+// saldo conhecido, a resposta diz isso com honestidade.
+
+// Parser de CSV à mão (sem dependências novas): trata campos entre aspas
+// (com "" escapado e quebras de linha dentro do campo) e detecta o
+// separador pela primeira linha (";" é o padrão dos relatórios no Brasil;
+// "," é o alternativo).
+function parseCsvText(text, separator) {
+  const rows = [];
+  let row = [];
+  let field = "";
+  let inQuotes = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (inQuotes) {
+      if (ch === '"') {
+        if (text[i + 1] === '"') {
+          field += '"';
+          i++;
+        } else {
+          inQuotes = false;
+        }
+      } else {
+        field += ch;
+      }
+    } else if (ch === '"') {
+      inQuotes = true;
+    } else if (ch === separator) {
+      row.push(field);
+      field = "";
+    } else if (ch === "\n" || ch === "\r") {
+      if (ch === "\r" && text[i + 1] === "\n") i++;
+      row.push(field);
+      field = "";
+      rows.push(row);
+      row = [];
+    } else {
+      field += ch;
+    }
+  }
+  if (field !== "" || row.length > 0) {
+    row.push(field);
+    rows.push(row);
+  }
+  return rows;
+}
+
+// Número do relatório: aceita "1.234,56" (ponto de milhar + vírgula
+// decimal), "1234,56" (vírgula decimal) e "1234.56" (ponto decimal).
+function parseMpMoney(raw) {
+  if (raw === null || raw === undefined) return null;
+  let s = String(raw).trim().replace(/[\s ]/g, "");
+  if (!s) return null;
+  let negative = false;
+  if (s.startsWith("(") && s.endsWith(")")) {
+    negative = true;
+    s = s.slice(1, -1);
+  }
+  if (s.startsWith("-")) {
+    negative = true;
+    s = s.slice(1);
+  } else if (s.startsWith("+")) {
+    s = s.slice(1);
+  }
+  const hasDot = s.includes(".");
+  const hasComma = s.includes(",");
+  if (hasDot && hasComma) {
+    if (s.lastIndexOf(",") > s.lastIndexOf(".")) s = s.replace(/\./g, "").replace(",", ".");
+    else s = s.replace(/,/g, "");
+  } else if (hasComma) {
+    s = s.replace(",", ".");
+  }
+  if (!/^\d+(\.\d+)?$/.test(s)) return null;
+  const v = Number(s);
+  if (!Number.isFinite(v)) return null;
+  return negative ? -v : v;
+}
+
+// Extrai o saldo do CSV do Account money report. Devolve centavos.
+// Relatório sem nenhuma linha de movimento (só o cabeçalho) significa
+// conta sem movimentos no período: saldo zero. Formato antigo do relatório
+// (sem RECORD_TYPE/BALANCE_AMOUNT) não permite determinar o saldo absoluto:
+// devolve erro honesto em vez de somar movimentos e fingir que é o saldo.
+function balanceFromSettlementCsv(csvText) {
+  const firstLine = String(csvText).split(/\r?\n/, 1)[0] ?? "";
+  const semi = (firstLine.match(/;/g) || []).length;
+  const comma = (firstLine.match(/,/g) || []).length;
+  const separator = semi > 0 || comma === 0 ? ";" : ",";
+  const rows = parseCsvText(String(csvText), separator).filter((r) =>
+    r.some((c) => String(c).trim() !== ""),
+  );
+  if (rows.length === 0) throw new Error("O relatório do Mercado Pago veio vazio.");
+  const header = rows[0].map((h) => String(h).trim().toUpperCase());
+  const col = (name) => header.indexOf(name);
+  const iRecord = col("RECORD_TYPE");
+  const iBalance = col("BALANCE_AMOUNT");
+  const iCredit = col("NET_CREDIT_AMOUNT");
+  const iDebit = col("NET_DEBIT_AMOUNT");
+  const data = rows.slice(1);
+  if (data.length === 0) {
+    return { totalCents: 0, availableCents: 0, unavailableCents: 0, empty: true };
+  }
+  if (iRecord < 0 || iBalance < 0) {
+    throw new Error(
+      "O relatório do Mercado Pago veio num formato sem o saldo (coluna BALANCE_AMOUNT ausente).",
+    );
+  }
+  let total = null;
+  let available = null;
+  for (const r of data) {
+    const rec = String(r[iRecord] ?? "").trim().toLowerCase();
+    const bal = parseMpMoney(r[iBalance]);
+    const credit = iCredit >= 0 ? parseMpMoney(r[iCredit]) : null;
+    const debit = iDebit >= 0 ? parseMpMoney(r[iDebit]) : null;
+    if (bal !== null) total = bal;
+    if (rec === "initial_available_balance") {
+      available = bal !== null ? bal : (credit !== null ? credit : available);
+    } else if (rec === "release") {
+      available = (available ?? 0) + (credit ?? 0) - (debit ?? 0);
+    } else if (rec === "available_balance") {
+      if (bal !== null) available = bal;
+    }
+  }
+  if (total === null) {
+    throw new Error("Não foi possível determinar o saldo a partir do relatório do Mercado Pago.");
+  }
+  // Sem nenhuma linha que informe o disponível: as vendas do WebHunter são
+  // só Pix, com liberação imediata, então o disponível é o total. Se um dia
+  // houver pagamento não-Pix, as linhas de release passam a corrigir o valor.
+  if (available === null) available = total;
+  if (available > total) available = total;
+  const totalCents = Math.round(total * 100);
+  const availableCents = Math.round(available * 100);
+  return {
+    totalCents,
+    availableCents,
+    unavailableCents: Math.max(0, totalCents - availableCents),
+    empty: false,
+  };
+}
+
+const MP_BALANCE_CACHE_MS = 15 * 60 * 1000;
+const MP_REPORT_TASK_TIMEOUT_MS = 2 * 60 * 60 * 1000;
+// Colunas que o relatório precisa ter para o saldo ser extraído. Se a
+// configuração da conta não tiver alguma, ela é acrescentada (melhor
+// esforço, sem apagar as colunas que já existem).
+const MP_REPORT_COLUMNS = [
+  "DATE",
+  "SOURCE_ID",
+  "RECORD_TYPE",
+  "DESCRIPTION",
+  "NET_CREDIT_AMOUNT",
+  "NET_DEBIT_AMOUNT",
+  "GROSS_AMOUNT",
+  "MP_FEE_AMOUNT",
+  "BALANCE_AMOUNT",
+];
+
+async function ensureMpBalanceCacheTable() {
+  // DDL neutro (INTEGER/TEXT) para valer no SQLite e no Postgres. A tabela
+  // é criada na primeira leitura de saldo, sem tocar em db.mjs.
+  await run(`CREATE TABLE IF NOT EXISTS mp_balance_cache (
+    id INTEGER PRIMARY KEY,
+    total_cents INTEGER,
+    available_cents INTEGER,
+    unavailable_cents INTEGER,
+    source TEXT NOT NULL DEFAULT '',
+    read_at INTEGER,
+    report_task_id TEXT,
+    report_task_created_at INTEGER,
+    report_task_status TEXT
+  )`);
+}
+
+async function loadMpBalanceCache() {
+  await ensureMpBalanceCacheTable();
+  const row = await get("SELECT * FROM mp_balance_cache WHERE id = 1");
+  if (!row) return null;
+  return {
+    totalCents: row.total_cents ?? null,
+    availableCents: row.available_cents ?? null,
+    unavailableCents: row.unavailable_cents ?? null,
+    source: row.source ?? "",
+    readAt: row.read_at ?? null,
+    reportTaskId: row.report_task_id ?? null,
+    reportTaskCreatedAt: row.report_task_created_at ?? null,
+    reportTaskStatus: row.report_task_status ?? null,
+  };
+}
+
+async function saveMpBalanceCache(patch) {
+  await ensureMpBalanceCacheTable();
+  const cur = (await get("SELECT * FROM mp_balance_cache WHERE id = 1")) || {};
+  const next = {
+    total_cents: patch.totalCents !== undefined ? patch.totalCents : (cur.total_cents ?? null),
+    available_cents: patch.availableCents !== undefined ? patch.availableCents : (cur.available_cents ?? null),
+    unavailable_cents: patch.unavailableCents !== undefined ? patch.unavailableCents : (cur.unavailable_cents ?? null),
+    source: patch.source !== undefined ? patch.source : (cur.source ?? ""),
+    read_at: patch.readAt !== undefined ? patch.readAt : (cur.read_at ?? null),
+    report_task_id: patch.reportTaskId !== undefined ? patch.reportTaskId : (cur.report_task_id ?? null),
+    report_task_created_at: patch.reportTaskCreatedAt !== undefined ? patch.reportTaskCreatedAt : (cur.report_task_created_at ?? null),
+    report_task_status: patch.reportTaskStatus !== undefined ? patch.reportTaskStatus : (cur.report_task_status ?? null),
+  };
+  await run(
+    `INSERT INTO mp_balance_cache (id, total_cents, available_cents, unavailable_cents, source, read_at, report_task_id, report_task_created_at, report_task_status)
+     VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(id) DO UPDATE SET total_cents = excluded.total_cents, available_cents = excluded.available_cents, unavailable_cents = excluded.unavailable_cents, source = excluded.source, read_at = excluded.read_at, report_task_id = excluded.report_task_id, report_task_created_at = excluded.report_task_created_at, report_task_status = excluded.report_task_status`,
+    [
+      next.total_cents,
+      next.available_cents,
+      next.unavailable_cents,
+      next.source,
+      next.read_at,
+      next.report_task_id,
+      next.report_task_created_at,
+      next.report_task_status,
+    ],
+  );
+  return next;
+}
+
+function mpReportPeriod() {
+  const end = new Date();
+  const begin = new Date(end.getTime() - 30 * 24 * 60 * 60 * 1000);
+  const iso = (d) => d.toISOString().replace(/\.\d+Z$/, "Z");
+  return { beginDate: iso(begin), endDate: iso(end) };
+}
+
+async function ensureSettlementReportColumns(accessToken) {
+  try {
+    const res = await mpRequest({
+      method: "GET",
+      path: "/v1/account/settlement_report/config",
+      accessToken,
+    });
+    if (res.status !== 200) return;
+    const cfg = parseMpJson(res.bodyText);
+    if (!cfg || !Array.isArray(cfg.columns)) return;
+    const have = new Set(cfg.columns.map((c) => String(c?.key ?? c ?? "").toUpperCase()));
+    const missing = MP_REPORT_COLUMNS.filter((k) => !have.has(k));
+    if (missing.length === 0) return;
+    const columns = [
+      ...cfg.columns.map((c) => ({ key: String(c?.key ?? c ?? "") })).filter((c) => c.key),
+      ...missing.map((key) => ({ key })),
+    ];
+    const body = { columns };
+    for (const k of [
+      "file_name_prefix",
+      "show_fee_prevision",
+      "show_chargeback_cancel",
+      "coupon_detailed",
+      "include_withdraw",
+      "shipping_detail",
+      "refund_detailed",
+      "display_timezone",
+      "header_language",
+      "frequency",
+      "sftp_info",
+      "separator",
+    ]) {
+      if (cfg[k] !== undefined) body[k] = cfg[k];
+    }
+    await mpRequest({
+      method: "PUT",
+      path: "/v1/account/settlement_report/config",
+      accessToken,
+      bodyJson: JSON.stringify(body),
+    });
+  } catch {
+    // Melhor esforço: se não der para ajustar as colunas, o relatório é
+    // gerado com a configuração atual e o parser diz se faltar o saldo.
+  }
+}
+
+async function createSettlementReport(accessToken) {
+  const { beginDate, endDate } = mpReportPeriod();
+  const attempt = (begin, end) =>
+    mpRequest({
+      method: "POST",
+      path: "/v1/account/settlement_report",
+      accessToken,
+      bodyJson: JSON.stringify({ begin_date: begin, end_date: end }),
+    });
+  let res = await attempt(beginDate, endDate);
+  if (res.status === 400) {
+    const j = parseMpJson(res.bodyText);
+    const msg = String(j?.message ?? j?.error ?? "");
+    if (/end_date/i.test(msg)) {
+      // O Mercado Pago não aceita a data final de hoje: tenta até ontem.
+      const yesterday = new Date(Date.now() - 24 * 60 * 60 * 1000);
+      yesterday.setUTCHours(23, 59, 59, 0);
+      res = await attempt(beginDate, yesterday.toISOString().replace(/\.\d+Z$/, "Z"));
+    }
+  }
+  const json = parseMpJson(res.bodyText);
+  if ((res.status !== 202 && res.status !== 200 && res.status !== 201) || !json || typeof json.id !== "number") {
+    throw new Error(
+      mpErrorMessage(res.status, json, "Não foi possível gerar o relatório de saldo do Mercado Pago."),
+    );
+  }
+  return { taskId: String(json.id) };
+}
+
+async function getSettlementTask(accessToken, taskId) {
+  const res = await mpRequest({
+    method: "GET",
+    path: `/v1/account/settlement_report/task/${encodeURIComponent(taskId)}`,
+    accessToken,
+  });
+  // 404 logo após a criação: a tarefa ainda não apareceu; trata como
+  // pendente em vez de erro.
+  if (res.status === 404) return { status: "pending" };
+  const json = parseMpJson(res.bodyText);
+  if (res.status !== 200 || !json) {
+    throw new Error(
+      mpErrorMessage(res.status, json, "Não foi possível consultar o relatório de saldo do Mercado Pago."),
+    );
+  }
+  return json;
+}
+
+function settlementTaskFileName(taskJson) {
+  if (!taskJson || typeof taskJson !== "object") return null;
+  if (typeof taskJson.file_name === "string" && taskJson.file_name) return taskJson.file_name;
+  if (typeof taskJson.fileName === "string" && taskJson.fileName) return taskJson.fileName;
+  const files = Array.isArray(taskJson.files) ? taskJson.files : [];
+  for (const f of files) {
+    if (f && typeof f.file_name === "string" && f.file_name) return f.file_name;
+    if (f && typeof f.url === "string" && f.url) {
+      const m = f.url.match(/([^/?#]+\.csv)/i);
+      if (m) return m[1];
+    }
+  }
+  return null;
+}
+
+async function findSettlementFileName(accessToken, taskId) {
+  const res = await mpRequest({
+    method: "GET",
+    path: `/v1/account/settlement_report/search?id=${encodeURIComponent(taskId)}`,
+    accessToken,
+  });
+  if (res.status !== 200) return null;
+  let data = null;
+  try {
+    data = JSON.parse(res.bodyText);
+  } catch {
+    return null;
+  }
+  const list = Array.isArray(data) ? data : Array.isArray(data?.results) ? data.results : [];
+  for (const item of list) {
+    if (item && typeof item.file_name === "string" && item.file_name) return item.file_name;
+  }
+  return null;
+}
+
+async function downloadSettlementReport(accessToken, fileName) {
+  const res = await mpRequest({
+    method: "GET",
+    path: `/v1/account/settlement_report/${encodeURIComponent(fileName)}`,
+    accessToken,
+    maxChars: 1000000,
+  });
+  if (res.status !== 200 || !res.bodyText) {
+    const json = parseMpJson(res.bodyText);
+    throw new Error(
+      mpErrorMessage(res.status, json, "Não foi possível baixar o relatório de saldo do Mercado Pago."),
+    );
+  }
+  return res.bodyText;
+}
+
+// Resolve o saldo: caminho rápido (endpoint de saldo) primeiro; se ele
+// recusar o token (403/401), usa o relatório oficial. Devolve sempre
+// { balance, status, updatedAt, error } e nunca inventa saldo:
+// - status "live": saldo lido no endpoint de saldo.
+// - status "report": saldo lido do relatório (em cache ou agora).
+// - status "updating": o relatório ainda está gerando; balance traz o
+//   saldo em cache, se houver, ou null.
+// - status "error": não foi possível saber o saldo; error explica o motivo.
+async function resolveMpBalance(accessToken) {
+  const cache = await loadMpBalanceCache();
+  const now = Date.now();
+  const cacheBalance =
+    cache && cache.totalCents !== null && cache.availableCents !== null
+      ? {
+          totalCents: cache.totalCents,
+          availableCents: cache.availableCents,
+          unavailableCents:
+            cache.unavailableCents ?? Math.max(0, cache.totalCents - cache.availableCents),
+        }
+      : null;
+  if (cacheBalance && cache.readAt !== null && now - cache.readAt < MP_BALANCE_CACHE_MS) {
+    return {
+      balance: cacheBalance,
+      status: cache.source === "live" ? "live" : "report",
+      updatedAt: cache.readAt,
+      error: null,
+    };
+  }
+  // Caminho rápido: endpoint de saldo.
+  try {
+    const balance = await fetchMpBalance(accessToken);
+    await saveMpBalanceCache({
+      totalCents: balance.totalCents,
+      availableCents: balance.availableCents,
+      unavailableCents: balance.unavailableCents,
+      source: "live",
+      readAt: now,
+      reportTaskId: null,
+      reportTaskCreatedAt: null,
+      reportTaskStatus: null,
+    });
+    return { balance, status: "live", updatedAt: now, error: null };
+  } catch (e) {
+    // Só a recusa do endpoint de saldo (401/403) leva ao relatório. Token
+    // inválido, rede fora do ar e outros erros voltam como erro honesto.
+    if (!(e instanceof Error) || e.mpRefused !== true) throw e;
+  }
+  // Caminho do relatório (Account money / settlement report).
+  const updating = {
+    balance: cacheBalance,
+    status: "updating",
+    updatedAt: cache?.readAt ?? null,
+    error: cacheBalance
+      ? null
+      : "O saldo está sendo atualizado pelo relatório do Mercado Pago. Volte em instantes.",
+  };
+  let taskId = cache?.reportTaskId ?? null;
+  const taskCreatedAt = cache?.reportTaskCreatedAt ?? null;
+  if (!taskId || !taskCreatedAt || now - taskCreatedAt > MP_REPORT_TASK_TIMEOUT_MS) {
+    taskId = null;
+  }
+  if (!taskId) {
+    await ensureSettlementReportColumns(accessToken);
+    const created = await createSettlementReport(accessToken);
+    await saveMpBalanceCache({
+      reportTaskId: created.taskId,
+      reportTaskCreatedAt: now,
+      reportTaskStatus: "pending",
+    });
+    return updating;
+  }
+  const task = await getSettlementTask(accessToken, taskId);
+  const taskStatus = String(task.status ?? "pending").toLowerCase();
+  if (taskStatus === "processed") {
+    let fileName = settlementTaskFileName(task);
+    if (!fileName) fileName = await findSettlementFileName(accessToken, taskId);
+    if (!fileName) {
+      throw new Error(
+        "O relatório de saldo do Mercado Pago ficou pronto, mas não foi possível encontrar o arquivo para baixar.",
+      );
+    }
+    const csv = await downloadSettlementReport(accessToken, fileName);
+    const parsed = balanceFromSettlementCsv(csv);
+    await saveMpBalanceCache({
+      totalCents: parsed.totalCents,
+      availableCents: parsed.availableCents,
+      unavailableCents: parsed.unavailableCents,
+      source: "report",
+      readAt: now,
+      reportTaskId: null,
+      reportTaskCreatedAt: null,
+      reportTaskStatus: "processed",
+    });
+    return { balance: parsed, status: "report", updatedAt: now, error: null };
+  }
+  if (taskStatus === "failed" || taskStatus === "deleted") {
+    await saveMpBalanceCache({
+      reportTaskId: null,
+      reportTaskCreatedAt: null,
+      reportTaskStatus: taskStatus,
+    });
+    return {
+      balance: cacheBalance,
+      status: "error",
+      updatedAt: cache?.readAt ?? null,
+      error: "O Mercado Pago não conseguiu gerar o relatório de saldo. Tente atualizar de novo em instantes.",
+    };
+  }
+  // pending / processing: continua atualizando.
+  await saveMpBalanceCache({ reportTaskStatus: taskStatus });
+  return updating;
 }
 
 // Tipo da chave Pix para a API de Payouts (EMAIL, CPF, CNPJ, PHONE ou
@@ -1208,11 +1719,18 @@ route("GET", "/api/admin/mp", async (req, res) => {
   const withdrawalRows = await all("SELECT * FROM mp_withdrawals ORDER BY id DESC LIMIT 50");
   let balance = null;
   let balanceError = null;
+  let balanceStatus = "error";
+  let balanceUpdatedAt = null;
   if (accessToken) {
     try {
-      balance = await fetchMpBalance(accessToken);
+      const resolved = await resolveMpBalance(accessToken);
+      balance = resolved.balance;
+      balanceStatus = resolved.status;
+      balanceUpdatedAt = resolved.updatedAt ? new Date(resolved.updatedAt).toISOString() : null;
+      balanceError = resolved.error;
     } catch (e) {
       balanceError = e instanceof Error ? e.message : "Não foi possível ler o saldo do Mercado Pago.";
+      balanceStatus = "error";
     }
   }
   sendJson(res, 200, {
@@ -1222,6 +1740,8 @@ route("GET", "/api/admin/mp", async (req, res) => {
     availableCents: balance ? balance.availableCents : null,
     unavailableCents: balance ? balance.unavailableCents : null,
     balanceError,
+    balanceStatus,
+    balanceUpdatedAt,
     pixKey: settingsRow?.pix_key ?? "",
     withdrawals: withdrawalRows.map(mergeMpWithdrawal),
   });
@@ -1283,7 +1803,17 @@ route("POST", "/api/admin/mp/withdraw", async (req, res, body) => {
   if (!pixKey) {
     throw httpError(400, "Cadastre a sua chave Pix de destino antes de sacar.");
   }
-  const balance = await fetchMpBalance(accessToken);
+  const resolved = await resolveMpBalance(accessToken);
+  if (!resolved.balance) {
+    throw httpError(
+      400,
+      resolved.error || "Não foi possível confirmar o saldo disponível agora. Tente de novo em instantes.",
+    );
+  }
+  const balance = resolved.balance;
+  if (balance.availableCents === null || balance.availableCents === undefined) {
+    throw httpError(400, "Não foi possível confirmar o saldo disponível agora. Tente de novo em instantes.");
+  }
   if (amountCents > balance.availableCents) {
     throw httpError(
       400,
