@@ -119,6 +119,8 @@ label { font-weight: 600; font-size: 14px; }
 .drawer .item svg { display: block; margin: 0 auto; flex: none; }
 @media (prefers-color-scheme: dark) { .drawer .item.active { background: #14532d; color: #bbf7d0; } }
 .drawer .who { display: flex; gap: 12px; align-items: center; border-top: 1px solid var(--border); margin-top: 20px; padding-top: 14px; }
+.menu-badge { margin-left: auto; flex: none; background: #16a34a; color: #fff; font-size: 11px; font-weight: 800; letter-spacing: 0.04em; padding: 2px 8px; border-radius: 999px; }
+.menu-badge.lock-badge { font-size: 13px; padding: 4px 12px; margin-left: 0; }
 .drawer .who .avatar { width: 44px; height: 44px; font-size: 18px; }
 .drawer .logout { color: var(--red); font-weight: 700; background: none; border: 0; cursor: pointer; }
 
