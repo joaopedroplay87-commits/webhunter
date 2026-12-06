@@ -810,17 +810,25 @@ route("GET", "/api/me", async (req, res) => {
   });
 });
 
-// Prompts de sites é recurso do plano pago: só quem tem Pro/Ultra ativo
-// (a mesma validade de 30 dias usada nos limites de busca e envio) ou é
-// admin recebe os textos e as imagens. O teste grátis recebe 403 sem
-// nenhum conteúdo de prompt — os prompts não vão para o app.js.
+// Prompts de sites: vitrine para todo mundo, uso só para quem pagou.
+// Quem tem Pro/Ultra ativo (a mesma validade de 30 dias usada nos limites
+// de busca e envio) ou é admin recebe os 13 prompts completos (título,
+// descrição, texto e prévia). Quem não pagou recebe 200 com os 13 em modo
+// vitrine — título, descrição e prévia, sem o campo do texto — para ver
+// os prompts mas não usar. Os textos nunca saem do servidor para o teste
+// grátis: o objeto da vitrine é montado só com os 3 campos, sem "body".
 route("GET", "/api/prompts", async (req, res) => {
   const { user } = await requireUser(req);
   const info = planInfoOf(user);
-  if (user.is_admin !== 1 && !info.active) {
-    throw httpError(403, "Prompts de sites é só para quem tem o plano Pro ou Ultra.");
+  if (user.is_admin === 1 || info.active) {
+    return sendJson(res, 200, { prompts: SITE_PROMPTS, canUse: true });
   }
-  sendJson(res, 200, { prompts: SITE_PROMPTS });
+  const showcase = SITE_PROMPTS.map((p) => ({
+    title: p.title,
+    description: p.description,
+    preview: p.preview,
+  }));
+  sendJson(res, 200, { prompts: showcase, canUse: false });
 });
 
 route("POST", "/api/change-password", async (req, res, body) => {

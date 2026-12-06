@@ -1,9 +1,10 @@
 // Prompts de sites do WebHunter (os 13 prompts reais do dono).
 //
-// Ficam SÓ no servidor: a rota GET /api/prompts devolve este array apenas
-// para quem tem plano Pro/Ultra ativo ou é admin. Nunca vão para o
-// public/app.js, para o teste grátis não conseguir baixar os textos nem
-// as imagens de prévia. Textos byte por byte iguais a ~/workspace/briefs/.
+// Ficam SÓ no servidor: a rota GET /api/prompts devolve este array completo
+// apenas para quem tem plano Pro/Ultra ativo ou é admin. Para o teste grátis
+// a rota devolve só título, descrição e prévia de cada prompt (vitrine),
+// sem o texto — para ver, mas não usar. Nunca vão para o public/app.js.
+// Textos byte por byte iguais a ~/workspace/briefs/.
 
 export const SITE_PROMPTS = [
   {
