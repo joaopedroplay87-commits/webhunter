@@ -208,6 +208,7 @@ const IC = {
   card: svgIcon('<rect x="1" y="4" width="22" height="16" rx="2" ry="2"></rect><line x1="1" y1="10" x2="23" y2="10"></line>'),
   more: svgIcon('<circle cx="12" cy="12" r="1"></circle><circle cx="19" cy="12" r="1"></circle><circle cx="5" cy="12" r="1"></circle>', true),
   x: svgIcon('<line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line>'),
+  lock: svgIcon('<rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect><path d="M7 11V7a5 5 0 0 1 10 0v4"></path>'),
 };
 
 // ---------- navegação ----------
@@ -741,12 +742,16 @@ async function screenTemplates() {
 
 
 async function screenPrompts() {
-  let prompts;
+  // Vitrine para todo mundo, uso só para quem pagou: o servidor devolve os
+  // 13 prompts com o texto para Pro/Ultra ativo ou admin, e sem o texto
+  // para o teste grátis. Quem não pagou vê os cartões e as prévias, mas os
+  // botões de usar ficam bloqueados com cadeado.
+  let d;
   try {
-    const d = await api("/api/prompts");
-    prompts = d.prompts;
+    d = await api("/api/prompts");
   } catch (e) {
     if (e.status === 403) {
+      // Servidor antigo: tela de bloqueio de antes.
       root().innerHTML = `
         <section class="card" style="text-align:center;padding:28px 20px">
           <span class="menu-badge lock-badge">PRO</span>
@@ -759,22 +764,41 @@ async function screenPrompts() {
     }
     throw e;
   }
+  const prompts = d.prompts;
+  const canUse = d.canUse === true;
+  function lockedPrompt() {
+    const errEl = $("#prompt-copy-error");
+    errEl.textContent = "Esse prompt é só para quem tem o plano Pro ou Ultra.";
+    errEl.hidden = false;
+    openPix();
+  }
   root().innerHTML = `
     <p class="muted small" style="margin-top:0">Use estes prompts no ChatGPT, no Gemini ou no Copilot para criar sites profissionais para os seus clientes. Copie o prompt e cole na IA.</p>
+    ${canUse ? "" : `
+    <section class="card prompts-upgrade">
+      <span class="menu-badge lock-badge">PRO</span>
+      <p style="margin:12px 0"><b>Para usar os prompts, libere o Pro ou o Ultra</b><br><span class="small muted">Você pode ver os 13 prompts e as prévias, mas o texto completo e a cópia são só para quem tem o plano pago.</span></p>
+      <button type="button" class="btn btn-green" id="prompts-plans">Ver planos</button>
+    </section>`}
     <p class="small" id="prompt-copy-error" style="color:#b91c1c;font-weight:700" hidden></p>
     <div class="prompts-grid">
-    ${prompts.map((p, i) => `
+    ${prompts.map((p, i) => {
+      const locked = !canUse || !p.body;
+      return `
       <article class="card">
         <img src="${p.preview}" alt="Prévia da página criada pelo prompt ${esc(p.title)}" class="prompt-preview" data-preview="${i}" loading="lazy">
         <h3 class="font-display" style="margin:12px 0 6px">${esc(p.title)}</h3>
         <p class="small muted" style="margin:0">${esc(p.description)}</p>
-        <pre class="prompt-body" data-body="${i}" hidden>${esc(p.body)}</pre>
+        ${locked ? "" : `<pre class="prompt-body" data-body="${i}" hidden>${esc(p.body)}</pre>`}
         <div class="row" style="margin-top:10px">
-          <button type="button" class="btn btn-ghost small" data-view="${i}">Ver texto</button>
-          <button type="button" class="btn btn-green small" data-copy="${i}">Copiar prompt</button>
+          <button type="button" class="btn ${locked ? "btn-locked" : "btn-ghost"} small" data-view="${i}">${locked ? IC.lock : ""}Ver texto</button>
+          <button type="button" class="btn ${locked ? "btn-locked" : "btn-green"} small" data-copy="${i}">${locked ? IC.lock : ""}Copiar prompt</button>
         </div>
-      </article>`).join("")}
+      </article>`;
+    }).join("")}
     </div>`;
+  const plansBtn = $("#prompts-plans");
+  if (plansBtn) plansBtn.addEventListener("click", openPix);
   root().querySelectorAll("[data-preview]").forEach((img) => img.addEventListener("error", () => {
     const fb = document.createElement("div");
     fb.className = "prompt-preview-fallback";
@@ -783,6 +807,7 @@ async function screenPrompts() {
   }));
   root().querySelectorAll("[data-view]").forEach((b) => b.addEventListener("click", () => {
     const i = Number(b.getAttribute("data-view"));
+    if (!canUse || !prompts[i].body) { lockedPrompt(); return; }
     const pre = root().querySelector('[data-body="' + i + '"]');
     const open = pre.hidden;
     pre.hidden = !open;
@@ -790,6 +815,7 @@ async function screenPrompts() {
   }));
   root().querySelectorAll("[data-copy]").forEach((b) => b.addEventListener("click", async () => {
     const i = Number(b.getAttribute("data-copy"));
+    if (!canUse || !prompts[i].body) { lockedPrompt(); return; }
     const errEl = $("#prompt-copy-error");
     try {
       await navigator.clipboard.writeText(prompts[i].body);
