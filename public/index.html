@@ -53,6 +53,13 @@
 
 <!-- ============ página inicial (landing) ============ -->
 <div id="landing-screen" hidden>
+  <!-- faixa do topo -->
+  <div class="lp-strip">
+    <span><b>TESTE GRÁTIS:</b> 10 contatos + 10 mensagens, sem cartão.</span>
+    <button type="button" class="lp-strip-link" data-go-auth>Começar agora →</button>
+  </div>
+
+  <!-- header -->
   <header class="lp-top">
     <div class="lp-top-in">
       <div class="logo"><span class="logo-badge sm">W<span class="logo-h">H</span></span><span class="logo-name">Web<b>Hunter</b></span></div>
@@ -64,19 +71,21 @@
         <a href="#preco">Preço</a>
         <a href="#perguntas">Perguntas</a>
       </nav>
-      <button type="button" class="lp-btn lp-btn-green sm" data-go-auth>Minha conta →</button>
+      <button type="button" class="lp-enter" data-go-auth>Entrar</button>
+      <button type="button" class="lp-btn lp-btn-green sm" data-go-auth>Teste grátis</button>
     </div>
   </header>
 
   <!-- hero -->
   <section class="lp-hero">
-    <p class="lp-badge"><span class="lp-badge-new">NOVO</span> Agora funciona no navegador, até no celular →</p>
-    <h1 class="font-display">Encontre empresas<br>sem site <span class="hl">no automático</span></h1>
+    <p class="lp-badge"><span class="lp-badge-new">NOVO</span> Agora funciona no navegador, até no celular</p>
+    <h1 class="font-display">Encontre empresas sem site<br><span class="hl">no automático</span></h1>
     <p class="lp-sub">O WebHunter busca no Google Maps negócios que ainda não têm site e já manda a mensagem no WhatsApp por você.</p>
     <div class="lp-hero-cta">
-      <button type="button" class="lp-btn lp-btn-green" data-go-auth>Abrir o app →</button>
+      <button type="button" class="lp-btn lp-btn-green" data-go-auth>Começar teste grátis</button>
       <button type="button" class="lp-btn lp-btn-ghost" data-go-auth>Ver o app funcionando</button>
     </div>
+    <p class="lp-micro"><span>✓ Sem cartão de crédito</span><span>✓ Pague só se gostar, por Pix</span></p>
   </section>
 
   <!-- dois cartões -->
@@ -86,14 +95,14 @@
       <p class="lp-kicker">1 · Acha e chama o cliente</p>
       <h3 class="font-display">App WebHunter</h3>
       <p class="lp-lead">Encontra comércios sem site no Google Maps e manda a sua mensagem no WhatsApp. No navegador ou no celular.</p>
-      <p><span class="lp-pill">R$ 19,90 por 30 dias</span></p>
+      <p><span class="lp-pill">Grátis para testar</span></p>
     </article>
     <article class="lp-card lp-card-hot">
       <span class="lp-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg></span>
       <p class="lp-kicker">2 · Cria e entrega o site</p>
       <h3 class="font-display">Como vender sites com IA</h3>
       <p class="lp-lead">Guia de vendas e 13 prompts prontos: do primeiro contato ao site no ar.</p>
-      <p><span class="lp-pill">+ R$ 10, pagamento único</span></p>
+      <p><span class="lp-pill">+R$10, pagamento único</span></p>
     </article>
   </section>
 
@@ -106,21 +115,25 @@
     <div class="lp-stage">
       <div class="lp-panel" id="lp-panel-buscar" role="tabpanel">
         <div class="lp-demo">
-          <h3 class="font-display">Buscar negócios</h3>
-          <p class="lp-lead">barbearia em Campinas, SP</p>
-          <div class="lp-demo-line"><span>Lendo o Google Maps</span><b>25%</b></div>
-          <div class="lp-demo-bar"><div style="width:25%"></div></div>
-          <div class="lp-demo-row"><div><b>Barbearia Navalha de Ouro</b><span class="lp-lead">212 avaliações</span></div><span class="lp-tag">sem site</span></div>
-          <div class="lp-demo-row"><div><b>Studio Corte Fino</b><span class="lp-lead">87 avaliações</span></div><span class="lp-demo-site">cortefino.com.br</span></div>
-          <div class="lp-demo-row"><div><b>Barbearia do Bairro</b><span class="lp-lead">341 avaliações</span></div><span class="lp-tag">sem site</span></div>
-          <div class="lp-demo-row"><div><b>Dom Bigode</b><span class="lp-lead">58 avaliações</span></div><span class="lp-tag">sem site</span></div>
+          <h3 class="font-display">Nova busca</h3>
+          <p class="lp-lead">Barbearias em Belo Horizonte <span class="lp-tag">Sem site</span></p>
+          <p class="lp-lead">O app mostra onde ainda não tem site.</p>
+          <div class="lp-demo-row"><div><b>Barbearia Estilo Novo</b><span class="lp-lead">5,0 · 212 avaliações</span></div><span class="lp-tag">Sem site</span></div>
+          <div class="lp-demo-row"><div><b>Estúdio do Barba</b><span class="lp-lead">4,9 · 87 avaliações</span></div><span class="lp-tag">Sem site</span></div>
+          <div class="lp-demo-row"><div><b>Barbearia do Bairro</b><span class="lp-lead">4,7 · 341 avaliações</span></div><span class="lp-tag lp-tag-neutral">Com site</span></div>
+          <div class="lp-demo-line"><span>Com site: 5</span><b>28%</b></div>
+          <div class="lp-demo-bar"><div style="width:28%"></div></div>
+          <div class="lp-demo-line"><span>Sem site: 13</span><b>72%</b></div>
+          <div class="lp-demo-bar"><div style="width:72%"></div></div>
+          <p class="lp-demo-line"><span>18 encontrados</span><span>18 com WhatsApp</span></p>
+          <button type="button" class="lp-btn lp-btn-green lp-btn-block" data-open-tab="revisar">Revisar 13 sem site</button>
         </div>
       </div>
       <div class="lp-panel" id="lp-panel-revisar" role="tabpanel" hidden>
         <div class="lp-demo">
           <h3 class="font-display">Revisar a campanha</h3>
-          <p class="lp-lead">Mensagem com o nome e a cidade de cada negócio</p>
-          <div class="lp-msg">Oi! Vi a <b>Barbearia do Bairro</b> no Google e reparei que vocês ainda não têm site em Campinas. Posso te mostrar um modelo?</div>
+          <p class="lp-lead">Confira os contatos e remova quem não combina com você antes de mandar qualquer mensagem.</p>
+          <div class="lp-msg">Olá! Notei que a <b>Barbearia Estilo Novo</b> ainda não tem site. Posso mostrar um modelo com o nome de vocês?</div>
           <div class="lp-demo-line"><span>Lista revisada</span><b>67%</b></div>
           <div class="lp-demo-bar"><div style="width:67%"></div></div>
           <div class="lp-mini-grid">
@@ -144,30 +157,55 @@
       <div class="lp-panel" id="lp-panel-conversas" role="tabpanel" hidden>
         <div class="lp-demo">
           <h3 class="font-display">Conversas</h3>
-          <p class="lp-lead">Respostas no app, sem pegar o celular</p>
-          <div class="lp-conv-row"><div><b>Barbearia do Bairro</b><span>Oi, quanto fica um site?</span></div><span class="lp-tag">respondeu</span></div>
-          <div class="lp-conv-row"><div><b>Dom Bigode</b><span>Olá! Em breve retornaremos.</span></div><span class="lp-tag">automática</span></div>
-          <div class="lp-conv-row"><div><b>Navalha de Ouro</b><span>sair</span></div><span class="lp-tag lp-tag-red">⊘ bloqueado</span></div>
+          <p class="lp-lead">As respostas chegam no app. Responda sem pegar o celular.</p>
+          <div class="lp-conv-row lp-conv-hot"><div><b>Barbearia Estilo Novo</b><span>“Quanto custa?”</span><span class="lp-reply">“Opa, boa! Custa a partir de R$…”</span></div></div>
+          <div class="lp-conv-row"><div><b>Salão Bella Unhas</b><span>“Pode mandar um modelo?”</span><span class="lp-reply">“Claro! Vou preparar uma prévia…”</span></div></div>
+          <div class="lp-conv-row"><div><b>Barbearia do Bairro</b><span>“Tem interesse sim, me chama amanhã”</span></div></div>
           <button type="button" class="lp-btn lp-btn-green lp-btn-block" data-go-auth>Responder Barbearia do Bairro</button>
         </div>
       </div>
     </div>
   </section>
 
+  <!-- teste grátis -->
+  <section class="lp-section lp-band-green" id="teste-gratis">
+    <p class="lp-center"><span class="lp-badge-dark">TESTE GRÁTIS</span></p>
+    <h2 class="font-display lp-center">Teste o app antes de pagar qualquer coisa.</h2>
+    <div class="lp-grid3">
+      <div class="lp-stat"><b>10</b><span>contatos com WhatsApp</span></div>
+      <div class="lp-stat"><b>10</b><span>mensagens enviadas</span></div>
+      <div class="lp-stat"><b>R$ 0</b><span>sem cartão de crédito</span></div>
+    </div>
+    <div class="lp-center" style="margin-top:20px">
+      <button type="button" class="lp-btn lp-btn-dark" data-go-auth>Começar meu teste grátis</button>
+    </div>
+    <div class="lp-grid3" style="margin-top:28px">
+      <article class="lp-mint"><h3 class="font-display">Crie a conta</h3><p>Com e-mail ou Google, em menos de um minuto. Sem cartão de crédito.</p></article>
+      <article class="lp-mint"><h3 class="font-display">Teste o app</h3><p>No navegador (até pelo celular): encontre 10 contatos com WhatsApp no Google Maps e envie 10 mensagens, de graça.</p></article>
+      <article class="lp-mint"><h3 class="font-display">Pague só se gostar</h3><p>Gostou? Um Pix de R$19,90 libera 30 dias do Plano Pro. Sem assinatura.</p></article>
+    </div>
+  </section>
+
   <!-- onde usar -->
-  <section class="lp-section lp-band-b" id="onde-usar">
-    <p class="lp-kicker">NOVO · Use onde estiver</p>
+  <section class="lp-section lp-band-light" id="onde-usar">
+    <p class="lp-kicker">NOVO</p>
     <h2 class="font-display">No navegador, no celular ou no Windows</h2>
-    <p class="lp-lead">É o mesmo app, com a mesma conta. Use no navegador, em qualquer computador — inclusive Windows e Mac — ou no celular. Sem instalar nada.</p>
+    <p class="lp-lead">É o mesmo app, com a mesma conta e as mesmas regras. Escolha o jeito que for mais fácil para você.</p>
     <div class="lp-grid2">
-      <article class="lp-card">
+      <article class="lp-card lp-card-hot">
         <h3 class="font-display">No navegador</h3>
         <p class="lp-kicker">Sem instalar nada</p>
         <ul class="lp-check">
+          <li>No celular, dá para instalar o app na tela inicial</li>
+          <li>Funciona também no Mac e em qualquer computador</li>
           <li>É só entrar com a sua conta</li>
-          <li>Funciona no Mac e em qualquer computador</li>
           <li>A busca roda no nosso servidor: pode fechar a aba</li>
+          <li>No celular, o WhatsApp abre direto com a mensagem pronta</li>
         </ul>
+        <div class="lp-hero-cta" style="justify-content:flex-start">
+          <button type="button" class="lp-btn lp-btn-green sm" data-go-auth>Abrir no navegador</button>
+          <button type="button" class="lp-btn lp-btn-ghost sm" data-go-auth>Criar conta grátis</button>
+        </div>
       </article>
       <article class="lp-card">
         <h3 class="font-display">No celular</h3>
@@ -182,128 +220,149 @@
   </section>
 
   <!-- como funciona -->
-  <section class="lp-section" id="como-funciona">
+  <section class="lp-section lp-band-base" id="como-funciona">
     <h2 class="font-display">Do primeiro contato ao site no ar</h2>
-    <p class="lp-lead">O app cuida da parte que mais trava quem está começando: achar e chamar os clientes. O kit cuida do resto.</p>
+    <p class="lp-lead">O app cuida da parte que mais trava quem está começando: achar e chamar os clientes. O kit cuida do resto: criar o site, entregar e receber.</p>
     <div class="lp-grid4">
-      <article class="lp-card"><p class="lp-step">1</p><p class="lp-kicker">App WebHunter</p><h3 class="font-display">Encontre quem precisa</h3><p class="lp-lead">Busque o ramo e a cidade: o app lista quem está no Google Maps e marca quem não tem site.</p></article>
-      <article class="lp-card"><p class="lp-step">2</p><p class="lp-kicker">App WebHunter</p><h3 class="font-display">Aborde pelo WhatsApp</h3><p class="lp-lead">Uma mensagem pronta com o nome do negócio, enviada no WhatsApp pelo seu celular.</p></article>
+      <article class="lp-card"><p class="lp-step">1</p><p class="lp-kicker">App WebHunter</p><h3 class="font-display">Encontre quem precisa</h3><p class="lp-lead">Busque “barbearia em Belo Horizonte”. O app lista o que está no Google Maps e marca quem não tem site, com a avaliação real de cada contato.</p></article>
+      <article class="lp-card"><p class="lp-step">2</p><p class="lp-kicker">App WebHunter</p><h3 class="font-display">Aborde pelo WhatsApp</h3><p class="lp-lead">Uma mensagem curta com o nome do negócio. Você envia pelo seu WhatsApp, um contato por vez.</p></article>
       <article class="lp-card"><p class="lp-step">3</p><p class="lp-kicker">Como vender sites com IA</p><h3 class="font-display">Crie o site com IA</h3><p class="lp-lead">Quem respondeu recebe uma prévia com o nome dele. Os prompts do kit levam do briefing ao site pronto.</p></article>
-      <article class="lp-card"><p class="lp-step">4</p><p class="lp-kicker">Como vender sites com IA</p><h3 class="font-display">Publique e receba</h3><p class="lp-lead">Domínio, hospedagem e Pix, passo a passo no kit. Receba no Pix e registre a venda no app.</p></article>
+      <article class="lp-card"><p class="lp-step">4</p><p class="lp-kicker">Como vender sites com IA</p><h3 class="font-display">Publique e receba</h3><p class="lp-lead">Domínio, hospedagem e banco de dados, passo a passo no kit. Receba no Pix.</p></article>
     </div>
   </section>
 
   <!-- o app -->
-  <section class="lp-section lp-band-c" id="app">
+  <section class="lp-section lp-band-light" id="app">
     <p class="lp-kicker">App WebHunter</p>
     <h2 class="font-display">O app que acha e aborda os clientes</h2>
+    <div class="lp-pills"><span class="lp-pill">Google Maps</span><span class="lp-pill">WhatsApp</span><span class="lp-pill">Navegador ou celular</span></div>
     <div class="lp-grid3">
-      <article class="lp-card"><h3 class="font-display">Filtro "sem site"</h3><p class="lp-lead">Separa os negócios que ainda não têm site — ou que têm um site fraco — de quem mais precisa do seu serviço.</p></article>
-      <article class="lp-card"><h3 class="font-display">Busca por lugar e ramo</h3><p class="lp-lead">Escolha o estado, a cidade e o segmento. São 1.836 empresas reais em 239 cidades e 27 UFs no catálogo.</p></article>
-      <article class="lp-card"><h3 class="font-display">WhatsApp só em celular</h3><p class="lp-lead">O botão do WhatsApp aparece só em número de celular. Telefone fixo não tem WhatsApp — e o app mostra isso.</p></article>
-      <article class="lp-card"><h3 class="font-display">Mensagens prontas</h3><p class="lp-lead">Modelos com o nome da empresa, o ramo e a cidade já preenchidos. É só revisar e enviar.</p></article>
-      <article class="lp-card"><h3 class="font-display">13 prompts de sites</h3><p class="lp-lead">Os prompts prontos para criar o site do cliente com IA, liberados para quem tem o plano Pro ou Ultra.</p></article>
-      <article class="lp-card"><h3 class="font-display">Conversas e suporte no app</h3><p class="lp-lead">As respostas chegam no app e você responde por lá. E o suporte também é dentro do app.</p></article>
+      <article class="lp-card"><h3 class="font-display">Filtro “sem site”</h3><p class="lp-lead">Separa os negócios que ainda não têm site: quem mais precisa do seu serviço.</p></article>
+      <article class="lp-card"><h3 class="font-display">Avaliação real</h3><p class="lp-lead">A avaliação do Google Maps de cada empresa, ou “—” quando não existe nenhuma.</p></article>
+      <article class="lp-card"><h3 class="font-display">Fila com limite diário</h3><p class="lp-lead">200 envios por dia no Pro e no Ultra. Os envios são manuais, um por vez, pelo seu WhatsApp.</p></article>
+      <article class="lp-card"><h3 class="font-display">Conversas no app</h3><p class="lp-lead">As respostas chegam numa caixa de entrada e você responde sem pegar o celular.</p></article>
+      <article class="lp-card"><h3 class="font-display">Mensagens prontas</h3><p class="lp-lead">Modelos prontos com o nome da empresa, do ramo e da cidade.</p></article>
     </div>
-  </section>
-
-  <!-- telas do app -->
-  <section class="lp-section">
-    <h2 class="font-display">Telas do app</h2>
+    <h2 class="font-display" style="margin-top:40px">Telas do app</h2>
     <div class="lp-grid4">
       <figure class="lp-shot"><div class="lp-shot-bar"></div><div class="lp-skel" style="width:82%"></div><div class="lp-skel" style="width:64%"></div><div class="lp-skel" style="width:74%"></div><figcaption>Início com resultados</figcaption></figure>
       <figure class="lp-shot"><div class="lp-shot-bar"></div><div class="lp-skel" style="width:70%"></div><div class="lp-skel" style="width:88%"></div><div class="lp-skel" style="width:60%"></div><figcaption>Busca por cidade e segmento</figcaption></figure>
       <figure class="lp-shot"><div class="lp-shot-bar"></div><div class="lp-skel" style="width:76%"></div><div class="lp-skel" style="width:70%"></div><div class="lp-skel" style="width:80%"></div><figcaption>Lista de leads com status</figcaption></figure>
       <figure class="lp-shot"><div class="lp-shot-bar"></div><div class="lp-skel" style="width:66%"></div><div class="lp-skel" style="width:78%"></div><div class="lp-skel" style="width:58%"></div><figcaption>Conversas no app</figcaption></figure>
     </div>
+    <div class="lp-hero-cta" style="margin-top:28px">
+      <button type="button" class="lp-btn lp-btn-green" data-go-auth>Começar teste grátis</button>
+      <button type="button" class="lp-btn lp-btn-ghost" data-go-auth>Abrir no navegador</button>
+    </div>
   </section>
 
   <!-- kit -->
-  <section class="lp-section lp-band-d" id="kit">
+  <section class="lp-section lp-band-teal" id="kit">
     <p class="lp-kicker">Como vender sites com IA</p>
     <h2 class="font-display">O kit que ensina a criar, vender e entregar</h2>
-    <p class="lp-lead">Tudo o que falta entre o "o cliente respondeu" e o "site no ar". Liberado na sua conta assim que o Pix cai, e fica lá para sempre.</p>
+    <p class="lp-lead">Tudo o que falta entre o “o cliente respondeu” e o “site no ar”. Liberado na sua conta assim que o Pix cai, e fica lá para sempre.</p>
     <div class="lp-grid2">
-      <article class="lp-card"><h3 class="font-display">Guia: do primeiro contato ao site no ar</h3><ul class="lp-check"><li>O que o cliente pede e como responder</li><li>Como responder preço, prazo e mudanças</li></ul></article>
-      <article class="lp-card"><h3 class="font-display">Criar o site com os prompts</h3><ul class="lp-check"><li>Qual prompt serve para cada ramo</li><li>Do briefing ao site pronto com IA</li></ul></article>
-      <article class="lp-card"><h3 class="font-display">Adaptar para o cliente</h3><ul class="lp-check"><li>Nome, fotos e preços do negócio</li><li>WhatsApp, endereço e mapa</li></ul></article>
-      <article class="lp-card"><h3 class="font-display">Colocar no ar e entregar</h3><ul class="lp-check"><li>Publicar e entregar o site</li><li>O que falar com o cliente na entrega</li></ul></article>
+      <article class="lp-card"><p class="lp-kicker">Parte 1</p><h3 class="font-display">O que o cliente pede</h3><p class="lp-lead">O que o cliente espera e como responder preço, prazo e mudanças.</p></article>
+      <article class="lp-card"><p class="lp-kicker">Parte 2</p><h3 class="font-display">Criar o site com os prompts</h3><p class="lp-lead">Qual prompt serve para cada ramo, do briefing ao site pronto.</p></article>
+      <article class="lp-card"><p class="lp-kicker">Parte 3</p><h3 class="font-display">Adaptar para o cliente</h3><p class="lp-lead">Nome, fotos, preços, WhatsApp, endereço e mapa.</p></article>
+      <article class="lp-card"><p class="lp-kicker">Parte 4</p><h3 class="font-display">Colocar no ar e entregar</h3><p class="lp-lead">Domínio, hospedagem, entrega e o que falar com o cliente.</p></article>
     </div>
     <div class="lp-center" style="margin-top:20px">
-      <button type="button" class="lp-btn lp-btn-green" data-go-auth>Abrir o kit na minha conta</button>
-      <p class="lp-lead">+ R$ 10, pagamento único no Pix.</p>
+      <button type="button" class="lp-btn lp-btn-green" data-go-auth>Criar conta e levar o kit</button>
+      <p class="lp-lead">+R$10, pagamento único no Pix.</p>
     </div>
   </section>
 
   <!-- preço -->
-  <section class="lp-section lp-band-b" id="preco">
+  <section class="lp-section lp-band-dark" id="preco">
     <h2 class="font-display">Preço</h2>
     <p class="lp-lead">Tudo por Pix, sem assinatura e sem renovação automática. Comece grátis no app: 10 contatos com WhatsApp e 10 mensagens, sem cartão.</p>
-    <p><span class="lp-pill">Comprando o Pro ou o Ultra, você leva todos os prompts de sites.</span></p>
-    <div class="lp-grid3">
-      <article class="lp-card">
-        <p class="lp-kicker">App WebHunter · Plano Pro</p>
-        <p class="lp-price">R$ 19,90 <span class="lp-per">por 30 dias</span></p>
-        <p class="lp-lead">Pague de novo só quando quiser.</p>
-        <ul class="lp-check">
-          <li>350 buscas por dia</li>
-          <li>200 envios por dia</li>
-          <li>Todos os prompts de sites liberados</li>
-          <li>Conversas e respostas no próprio app</li>
+    <p><span class="lp-pill">Comprando o Pro ou o Ultra, você leva todos os Prompts de sites (na versão do navegador).</span></p>
+    <div class="lp-grid4">
+      <article class="lp-price-card lp-price-trial">
+        <p><span class="lp-pill-dark">Comece aqui</span></p>
+        <p class="lp-kicker-dark">Teste grátis</p>
+        <p class="lp-price">R$ 0</p>
+        <p class="lp-lead-dark">Sem cartão, sem compromisso</p>
+        <ul class="lp-check-dark">
+          <li>10 contatos com WhatsApp do Google Maps</li>
+          <li>10 mensagens de WhatsApp enviadas pelo app</li>
+          <li>Gostou? Continue com um Pix, quando quiser</li>
         </ul>
-        <button type="button" class="lp-btn lp-btn-green lp-btn-block" data-go-auth>Abrir o app</button>
+        <button type="button" class="lp-btn lp-btn-dark lp-btn-block" data-go-auth>Começar teste grátis</button>
       </article>
-      <article class="lp-card lp-card-hot">
-        <p class="lp-kicker">App WebHunter · Plano Ultra</p>
-        <p><span class="lp-pill">Recomendado</span></p>
-        <p class="lp-price">R$ 34,90 <span class="lp-per">por 30 dias</span></p>
-        <p class="lp-lead">700 buscas por dia, para quem busca clientes todo dia.</p>
-        <ul class="lp-check">
-          <li>700 buscas por dia</li>
-          <li>200 envios por dia</li>
-          <li>Todos os prompts de sites liberados</li>
+      <article class="lp-price-card">
+        <p class="lp-kicker-dark">App WebHunter · Plano Pro</p>
+        <p class="lp-price">R$19,90 <span class="lp-per-dark">por 30 dias</span></p>
+        <p class="lp-lead-dark">Pague de novo só quando quiser</p>
+        <p class="lp-lead-dark"><b>Dá R$0,67 por dia</b></p>
+        <ul class="lp-check-dark">
+          <li>Até 350 buscas por dia, cada busca traz até 10 contatos</li>
+          <li>Até 200 envios de WhatsApp por dia (6.000 em 30 dias)</li>
+          <li>Todos os Prompts de sites liberados para criar sites com IA</li>
           <li>Conversas e respostas no próprio app</li>
+          <li>Suporte dentro do app</li>
+        </ul>
+        <button type="button" class="lp-btn lp-btn-dark lp-btn-block" data-go-auth>Começar teste grátis</button>
+      </article>
+      <article class="lp-price-card lp-price-hot">
+        <p><span class="lp-pill">Recomendado</span></p>
+        <p class="lp-kicker-dark">App WebHunter · Plano Ultra</p>
+        <p class="lp-price">R$34,90 <span class="lp-per-dark">por 30 dias</span></p>
+        <p class="lp-lead-dark">700 buscas por dia, para quem busca clientes todo dia</p>
+        <ul class="lp-check-dark">
+          <li>Até 700 buscas por dia, cada busca traz até 10 contatos</li>
+          <li>Até 200 envios de WhatsApp por dia (6.000 em 30 dias)</li>
+          <li>Todos os Prompts de sites liberados para criar sites com IA</li>
+          <li>Conversas e respostas no próprio app</li>
+          <li>Suporte dentro do app</li>
         </ul>
         <button type="button" class="lp-btn lp-btn-green lp-btn-block" data-go-auth>Quero o Ultra</button>
       </article>
-      <article class="lp-card">
-        <p class="lp-kicker">Como vender sites com IA</p>
-        <p class="lp-per">Pagamento único</p>
-        <p class="lp-price">+ R$ 10</p>
-        <p class="lp-lead">No mesmo Pix do app, ou sozinho na sua conta.</p>
-        <ul class="lp-check">
-          <li>Guia de vendas completo</li>
-          <li>Os 13 prompts prontos</li>
-          <li>Acesso para sempre</li>
+      <article class="lp-price-card">
+        <p class="lp-kicker-dark">Como vender sites com IA</p>
+        <p class="lp-per-dark">Pagamento único</p>
+        <p class="lp-price">+R$10</p>
+        <p class="lp-lead-dark">No mesmo Pix do app, ou sozinho na sua conta</p>
+        <ul class="lp-check-dark">
+          <li>Guia de vendas: abordagem, objeções, preço e entrega</li>
+          <li>Os 13 prompts prontos: do briefing ao site no ar</li>
+          <li>Acesso para sempre, mesmo depois que os dias do app acabarem</li>
         </ul>
-        <button type="button" class="lp-btn lp-btn-green lp-btn-block" data-go-auth>Abrir o kit na minha conta</button>
+        <button type="button" class="lp-btn lp-btn-green lp-btn-block" data-go-auth>Criar conta e levar o kit</button>
       </article>
     </div>
-    <p class="lp-note lp-center">7 dias de garantia. Sem fidelidade: o plano dura 30 dias e não renova sozinho.</p>
+    <p class="lp-note lp-center">Sem promessa de ganho: o app encontra e organiza os contatos, e o kit ensina o caminho. Quantos sites você vende depende do seu trabalho e da sua região.</p>
   </section>
 
   <!-- perguntas frequentes -->
-  <section class="lp-section lp-faq" id="perguntas">
+  <section class="lp-section lp-band-faq" id="perguntas">
     <h2 class="font-display">Perguntas frequentes</h2>
-    <details><summary>Nunca vendi um site. Consigo?</summary><p class="lp-lead">Sim. O app acha os clientes para você, e o kit ensina o passo a passo: o que falar, quanto cobrar e como entregar o site.</p></details>
-    <details><summary>Preciso saber programar?</summary><p class="lp-lead">Não. Os sites são criados com os prompts do kit e ferramentas de IA, sem escrever código.</p></details>
-    <details><summary>O que vem no material Como vender sites com IA?</summary><p class="lp-lead">O guia em 4 partes — do primeiro contato ao site no ar — e os 13 prompts prontos para criar sites com IA.</p></details>
-    <details><summary>Tem teste grátis?</summary><p class="lp-lead">Sim. Ao criar a conta você testa grátis: 10 contatos com WhatsApp e 10 mensagens, sem cartão.</p></details>
-    <details><summary>Como funciona o pagamento?</summary><p class="lp-lead">Pagamento único por Pix, sem assinatura. O plano dura 30 dias e é liberado após a confirmação do pagamento.</p></details>
-    <details><summary>O envio usa a API oficial do WhatsApp?</summary><p class="lp-lead">Não. O app abre o WhatsApp com a mensagem pronta e você envia pelo seu WhatsApp, como faria normalmente.</p></details>
-    <details><summary>Os meus leads e conversas vão para algum servidor?</summary><p class="lp-lead">Seus leads e o histórico de envios ficam salvos na sua conta no WebHunter, e só você vê. Não vendemos seus dados.</p></details>
-    <details><summary>Funciona no Mac ou no celular?</summary><p class="lp-lead">Sim. Funciona no navegador — Mac, Windows ou celular — sem instalar nada.</p></details>
-    <details><summary>Preciso ficar com o computador ligado?</summary><p class="lp-lead">Não. Tudo fica salvo na sua conta; é só abrir o app quando quiser.</p></details>
-    <details><summary>Tem fidelidade ou cancelamento?</summary><p class="lp-lead">Não tem fidelidade nem renovação automática. O plano dura 30 dias e só é cobrado de novo se você quiser.</p></details>
+    <div class="lp-faq">
+      <details><summary>Nunca vendi um site. Consigo?</summary><p class="lp-lead">O caminho é simples e repetível: achar negócios sem site, mandar uma mensagem curta, mostrar uma prévia com o nome do cliente, criar o site com IA e publicar. O app cuida da primeira parte e o material Como vender sites com IA ensina o resto. Não prometemos número de vendas: isso depende do seu empenho, da sua região e do seu atendimento.</p></details>
+      <details><summary>Preciso saber programar?</summary><p class="lp-lead">Não. Ferramentas de IA como Claude, ChatGPT, Lovable e v0 escrevem o site a partir do que você descreve. Os prompts do kit já vêm prontos, é só trocar os dados do cliente.</p></details>
+      <details><summary>O que vem no material Como vender sites com IA?</summary><p class="lp-lead">Por + R$10: um guia de abordagem e vendas (com respostas para objeções, quanto cobrar e como entregar) e os 13 prompts para criar o site do briefing à publicação. Ele aparece como opção na hora do Pix e fica na sua conta para sempre.</p></details>
+      <details><summary>Tem teste grátis?</summary><p class="lp-lead">Sim. Crie a conta e use o app sem pagar até encontrar 10 leads com WhatsApp e enviar 10 mensagens, sem cartão.</p></details>
+      <details><summary>Como funciona o pagamento?</summary><p class="lp-lead">Por Pix avulso. Cada Pix libera 30 dias de uso por R$19,90. Não é assinatura: nada é cobrado sozinho, você paga de novo só se quiser continuar. O plano vale 30 dias a partir da confirmação do pagamento.</p></details>
+      <details><summary>O envio usa a API oficial do WhatsApp?</summary><p class="lp-lead">Não. O WebHunter abre o WhatsApp com a mensagem pronta e quem envia é você, pelo seu próprio WhatsApp.</p></details>
+      <details><summary>Como o app reduz o risco de bloqueio?</summary><p class="lp-lead">O envio é manual, um contato por vez, pelo seu WhatsApp. Ninguém consegue garantir que o número não será bloqueado, e o app não tenta enganar o WhatsApp.</p></details>
+      <details><summary>Quem é responsável pelos dados dos negócios contatados?</summary><p class="lp-lead">Você. Pela LGPD, quem decide abordar os contatos é o controlador desses dados. Aborde só empresas, com mensagem relevante ao negócio, e respeite quem pedir para sair.</p></details>
+      <details><summary>Os meus leads e conversas vão para algum servidor?</summary><p class="lp-lead">Pelo navegador, eles ficam no nosso servidor no Brasil, numa pasta só da sua conta, porque é lá que o app roda; não compartilhamos com ninguém e apagamos tudo se você excluir a conta.</p></details>
+      <details><summary>Funciona no Mac ou no celular?</summary><p class="lp-lead">Sim, pelo navegador: abra o WebHunter no celular, no Mac ou em qualquer computador e entre com a sua conta. O celular com o WhatsApp precisa ficar ligado e com internet.</p></details>
+      <details><summary>Preciso ficar com o computador ligado?</summary><p class="lp-lead">Pelo navegador, não: a busca roda no nosso servidor, mesmo com a aba fechada.</p></details>
+      <details><summary>Tem fidelidade ou cancelamento?</summary><p class="lp-lead">Não tem fidelidade: como é Pix avulso, basta não pagar o próximo. Você pode excluir a conta a qualquer momento pela página da conta ou pedir pelo suporte dentro do app.</p></details>
+    </div>
   </section>
 
   <!-- CTA final -->
-  <section class="lp-section lp-cta-final lp-band-cta">
-    <h2 class="font-display">Tudo pronto para o próximo cliente.</h2>
-    <p class="lp-lead">Abra o app, encontre negócios sem site e use o kit para entregar.</p>
-    <div class="lp-hero-cta">
-      <button type="button" class="lp-btn lp-btn-green" data-go-auth>Abrir o app</button>
-      <button type="button" class="lp-btn lp-btn-ghost" data-go-auth>Abrir o kit</button>
+  <section class="lp-section lp-band-base">
+    <div class="lp-cta-box">
+      <h2 class="font-display">Comece pelo teste grátis.</h2>
+      <p class="lp-lead-dark">Crie a conta, abra o app no navegador e encontre os primeiros negócios sem site hoje.</p>
+      <div class="lp-hero-cta">
+        <button type="button" class="lp-btn lp-btn-green" data-go-auth>Começar teste grátis</button>
+        <button type="button" class="lp-btn lp-btn-white" data-go-auth>Ver o kit</button>
+      </div>
     </div>
   </section>
 

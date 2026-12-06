@@ -170,6 +170,14 @@ document.querySelectorAll(".lp-tab").forEach((t) => {
   });
 });
 
+// Botão da demonstração que abre outra aba (ex.: "Revisar 13 sem site").
+document.querySelectorAll("[data-open-tab]").forEach((b) => {
+  b.addEventListener("click", () => {
+    const t = document.querySelector(`.lp-tab[data-tab="${b.dataset.openTab}"]`);
+    if (t) t.click();
+  });
+});
+
 $("#auth-form").addEventListener("submit", async (e) => {
   e.preventDefault();
   const err = $("#auth-error");
