@@ -185,42 +185,65 @@ function openModal(html) {
 }
 function closeModal() { $("#modal-root").innerHTML = ""; }
 
+// ---------- ícones de linha (estilo sério, sem emoji e sem cor) ----------
+// Traço fino em currentColor: herda a cor do item (texto escuro, verde no ativo).
+const svgIcon = (inner, fill) => `<svg width="22" height="22" viewBox="0 0 24 24" fill="${fill ? "currentColor" : "none"}" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${inner}</svg>`;
+const IC = {
+  home: svgIcon('<path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path><polyline points="9 22 9 12 15 12 15 22"></polyline>'),
+  search: svgIcon('<circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line>'),
+  users: svgIcon('<path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"></path><circle cx="9" cy="7" r="4"></circle><path d="M23 21v-2a4 4 0 0 0-3-3.87"></path><path d="M16 3.13a4 4 0 0 1 0 7.75"></path>'),
+  book: svgIcon('<path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"></path><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"></path>'),
+  mail: svgIcon('<path d="M4 4h16c1.1 0 2 .9 2 2v12c0 1.1-.9 2-2 2H4c-1.1 0-2-.9-2-2V6c0-1.1.9-2 2-2z"></path><polyline points="22,6 12,13 2,6"></polyline>'),
+  chat: svgIcon('<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path>'),
+  history: svgIcon('<polyline points="1 4 1 10 7 10"></polyline><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"></path>'),
+  layout: svgIcon('<rect x="3" y="3" width="18" height="18" rx="2" ry="2"></rect><line x1="3" y1="9" x2="21" y2="9"></line><line x1="9" y1="21" x2="9" y2="9"></line>'),
+  upload: svgIcon('<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="17 8 12 3 7 8"></polyline><line x1="12" y1="3" x2="12" y2="15"></line>'),
+  user: svgIcon('<path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"></path><circle cx="12" cy="7" r="4"></circle>'),
+  gear: svgIcon('<circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"></path>'),
+  help: svgIcon('<circle cx="12" cy="12" r="10"></circle><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"></path><line x1="12" y1="17" x2="12.01" y2="17"></line>'),
+  edit: svgIcon('<path d="M17 3a2.828 2.828 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z"></path>'),
+  shield: svgIcon('<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path>'),
+  card: svgIcon('<rect x="1" y="4" width="22" height="16" rx="2" ry="2"></rect><line x1="1" y1="10" x2="23" y2="10"></line>'),
+  more: svgIcon('<circle cx="12" cy="12" r="1"></circle><circle cx="19" cy="12" r="1"></circle><circle cx="5" cy="12" r="1"></circle>', true),
+  x: svgIcon('<line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line>'),
+};
+
 // ---------- navegação ----------
 
 const MENU = [
   { section: "Principal", items: [
-    { id: "inicio", label: "Início", icon: "⌂" },
-    { id: "buscar", label: "Buscar leads", icon: "⌕" },
-    { id: "leads", label: "Meus leads", icon: "👥" },
-    { id: "comousar", label: "Como usar", icon: "📖" },
+    { id: "inicio", label: "Início", icon: IC.home },
+    { id: "buscar", label: "Buscar leads", icon: IC.search },
+    { id: "leads", label: "Meus leads", icon: IC.users },
+    { id: "comousar", label: "Como usar", icon: IC.book },
   ]},
   { section: "Comunicação", items: [
-    { id: "mensagens", label: "Mensagens", icon: "✉" },
-    { id: "conversas", label: "Conversas", icon: "💬" },
-    { id: "historico", label: "Histórico de envios", icon: "↺" },
+    { id: "mensagens", label: "Mensagens", icon: IC.mail },
+    { id: "conversas", label: "Conversas", icon: IC.chat },
+    { id: "historico", label: "Histórico de envios", icon: IC.history },
   ]},
   { section: "Ferramentas", items: [
-    { id: "prompts", label: "Prompts de sites", icon: "▦" },
-    { id: "importar", label: "Importar planilha", icon: "⬆" },
-    { id: "time", label: "Time", icon: "👤" },
+    { id: "prompts", label: "Prompts de sites", icon: IC.layout },
+    { id: "importar", label: "Importar planilha", icon: IC.upload },
+    { id: "time", label: "Time", icon: IC.user },
   ]},
   { section: "Preferências", items: [
-    { id: "conta", label: "Sua conta", icon: "⚙" },
-    { id: "suporte", label: "Suporte", icon: "?" },
-    { id: "feedback", label: "Feedback", icon: "✎" },
+    { id: "conta", label: "Sua conta", icon: IC.gear },
+    { id: "suporte", label: "Suporte", icon: IC.help },
+    { id: "feedback", label: "Feedback", icon: IC.edit },
   ]},
 ];
 const ADMIN_MENU = { section: "Administrador", items: [
-  { id: "admin", label: "Administrador", icon: "🛡" },
-  { id: "pagamentos", label: "Confirmar pagamentos", icon: "💳" },
+  { id: "admin", label: "Administrador", icon: IC.shield },
+  { id: "pagamentos", label: "Confirmar pagamentos", icon: IC.card },
 ]};
 const TITLES = {};
 for (const g of [...MENU, ADMIN_MENU]) for (const i of g.items) TITLES[i.id] = i.label;
 const BOTTOM = [
-  { id: "inicio", label: "Início", icon: "⌂" },
-  { id: "buscar", label: "Buscar", icon: "⌕" },
-  { id: "leads", label: "Leads", icon: "👥" },
-  { id: "conversas", label: "Conversas", icon: "💬" },
+  { id: "inicio", label: "Início", icon: IC.home },
+  { id: "buscar", label: "Buscar", icon: IC.search },
+  { id: "leads", label: "Leads", icon: IC.users },
+  { id: "conversas", label: "Conversas", icon: IC.chat },
 ];
 
 function go(target) {
@@ -241,7 +264,7 @@ function renderShell() {
   $("#avatar").textContent = (user?.name || "?").slice(0, 1).toUpperCase();
   const groups = user?.isAdmin ? [...MENU, ADMIN_MENU] : MENU;
   $("#drawer").innerHTML = `
-    <div class="logo"><span class="logo-badge sm">W<span class="logo-h">H</span></span><span class="logo-name">Web<b>Hunter</b></span></div>
+    <div class="drawer-head"><div class="logo"><span class="logo-badge sm">W<span class="logo-h">H</span></span><span class="logo-name">Web<b>Hunter</b></span></div><button type="button" class="drawer-close" id="drawer-close" aria-label="Fechar menu">${IC.x}</button></div>
     ${groups.map((g) => `
       <p class="group-title">${esc(g.section)}</p>
       ${g.items.map((i) => `<button type="button" class="item ${screen === i.id ? "active" : ""}" data-go="${i.id}"><span style="width:24px;text-align:center" aria-hidden="true">${i.icon}</span>${esc(i.label)}</button>`).join("")}
@@ -255,10 +278,11 @@ function renderShell() {
       <button type="button" class="logout" id="logout-btn">Sair</button>
     </div>`;
   $("#drawer").querySelectorAll("[data-go]").forEach((b) => b.addEventListener("click", () => go(b.getAttribute("data-go"))));
+  $("#drawer-close").addEventListener("click", () => { $("#drawer-wrap").hidden = true; });
   $("#logout-btn").addEventListener("click", () => logout(true));
   $("#bottombar").innerHTML = `
     ${BOTTOM.map((b) => `<button type="button" data-go="${b.id}" class="${screen === b.id ? "active" : ""}"><span class="ic" aria-hidden="true">${b.icon}</span>${b.label}</button>`).join("")}
-    <button type="button" id="more-btn" aria-label="Abrir menu completo"><span class="ic" aria-hidden="true">⋯</span>Mais</button>`;
+    <button type="button" id="more-btn" aria-label="Abrir menu completo"><span class="ic" aria-hidden="true">${IC.more}</span>Mais</button>`;
   $("#bottombar").querySelectorAll("[data-go]").forEach((b) => b.addEventListener("click", () => go(b.getAttribute("data-go"))));
   $("#more-btn").addEventListener("click", () => { $("#drawer-wrap").hidden = false; });
   $("#screen-title").textContent = TITLES[screen] || "WebHunter";
