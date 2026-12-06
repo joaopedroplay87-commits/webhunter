@@ -292,9 +292,12 @@ code.k { background: var(--bg); border: 1px solid var(--border); border-radius: 
 
 /* header escuro e fixo */
 .lp-top { position: sticky; top: 0; z-index: 30; background: rgba(8, 24, 38, 0.97); border-bottom: 1px solid #1e425f; }
-.lp-top-in { max-width: 1080px; margin: 0 auto; padding: 14px 20px; display: flex; align-items: center; gap: 20px; flex-wrap: wrap; }
-.lp-nav { display: flex; gap: 18px; flex-wrap: wrap; flex: 1; }
-.lp-nav a { color: #c9d8e4; text-decoration: none; font-size: 15px; font-weight: 600; }
+.lp-top-in { max-width: 1080px; margin: 0 auto; padding: 12px 20px; display: flex; align-items: center; gap: 16px; flex-wrap: nowrap; }
+.lp-top-in .logo { flex-shrink: 0; }
+#landing-screen .logo-badge.sm { font-size: 13px; padding: 3px 6px; border-radius: 7px; }
+#landing-screen .logo-name { font-size: 18px; }
+.lp-nav { display: flex; gap: 14px; flex-wrap: nowrap; flex: 1; min-width: 0; }
+.lp-nav a { color: #c9d8e4; text-decoration: none; font-size: 14px; font-weight: 600; white-space: nowrap; }
 .lp-nav a:hover { color: #fff; }
 .lp-enter { background: none; border: 0; padding: 0; cursor: pointer; color: #eef4f9; font-size: 15px; font-weight: 700; }
 .lp-enter:hover { color: #22c55e; }
@@ -315,7 +318,7 @@ code.k { background: var(--bg); border: 1px solid var(--border); border-radius: 
 .lp-badge { display: inline-flex; align-items: center; gap: 8px; background: #dcfce7; border: 1px solid #86efac; border-radius: 999px; padding: 6px 14px 6px 6px; color: #14532d; font-size: 14px; font-weight: 600; }
 .lp-badge-new { background: #22c55e; color: #04160a; border-radius: 999px; padding: 2px 10px; font-size: 12px; font-weight: 800; }
 .lp-badge-dark { display: inline-block; background: #0a1f33; color: #bbf7d0; border-radius: 999px; padding: 5px 14px; font-size: 13px; font-weight: 800; letter-spacing: .04em; }
-.lp-hero h1 { font-size: clamp(34px, 6vw, 58px); line-height: 1.08; margin: 22px 0 16px; }
+.lp-hero h1 { font-size: clamp(30px, 4.5vw, 46px); line-height: 1.08; margin: 22px 0 16px; }
 .lp-hero h1 .hl { color: #22c55e; }
 .lp-sub { color: #b9cbd9; font-size: 18px; max-width: 640px; margin: 0 auto; }
 .lp-hero-cta { display: flex; gap: 12px; justify-content: center; flex-wrap: wrap; margin-top: 28px; }
@@ -329,13 +332,10 @@ code.k { background: var(--bg); border: 1px solid var(--border); border-radius: 
 .lp-band-demo { --band: #0a2033; border-top: 1px solid #14324a; border-bottom: 1px solid #14324a; }
 .lp-band-base { --band: #081826; }
 .lp-band-light { --band: #0e3049; border-top: 1px solid #17456b; border-bottom: 1px solid #17456b; }
-.lp-band-teal { --band: #0a2a26; border-top: 1px solid #14473c; border-bottom: 1px solid #14473c; }
 .lp-band-dark { --band: #06121d; border-top: 1px solid #122c40; border-bottom: 1px solid #122c40; }
 .lp-band-faq { --band: #0b2239; border-top: 1px solid #16324c; border-bottom: 1px solid #16324c; }
-/* faixa verde viva do teste grátis */
-.lp-band-green { --band: #22c55e; color: #04160a; box-shadow: 0 0 0 100vmax var(--band); clip-path: inset(0 -100vmax); background: var(--band); }
-.lp-band-green h2 { color: #0a1f33; }
-.lp-band-green .lp-lead { color: #14532d; }
+/* faixa azul um pouco mais clara (era verde): só para dar contraste com o azul-marinho base, quase sem mudar a cor */
+.lp-band-blue { --band: #0e3049; border-top: 1px solid #17456b; border-bottom: 1px solid #17456b; }
 
 .lp-section h2 { font-size: clamp(26px, 4vw, 36px); line-height: 1.15; margin: 0 0 12px; }
 .lp-lead { color: #b9cbd9; }
@@ -373,9 +373,10 @@ code.k { background: var(--bg); border: 1px solid var(--border); border-radius: 
 .lp-stat { background: #fff; border-radius: 16px; padding: 20px; text-align: center; box-shadow: 0 10px 28px rgba(0,0,0,.18); }
 .lp-stat b { display: block; font-family: "Archivo", system-ui, sans-serif; font-size: 40px; font-weight: 900; color: #0a1f33; }
 .lp-stat span { color: #3f5468; font-weight: 600; }
-.lp-mint { background: #d1fae5; border-radius: 16px; padding: 20px; box-shadow: 0 10px 28px rgba(0,0,0,.12); }
-.lp-mint h3 { margin: 0 0 8px; font-size: 20px; color: #0a1f33; }
-.lp-mint p { margin: 0; color: #14532d; }
+.lp-step-blue { background: #fff; border-radius: 16px; padding: 20px; box-shadow: 0 10px 28px rgba(0,0,0,.18); }
+.lp-step-blue h3 { margin: 0 0 8px; font-size: 20px; color: #0a1f33; }
+.lp-step-blue p { margin: 0; color: #3f5468; }
+.lp-step-num { display: inline-flex; align-items: center; justify-content: center; width: 34px; height: 34px; border-radius: 50%; background: #0a1f33; color: #fff; font-weight: 800; font-size: 16px; margin-bottom: 10px; }
 
 /* abas da demonstração: a ativa é BRANCA com texto escuro; trocam só no clique */
 .lp-tabs { display: flex; width: fit-content; max-width: 100%; gap: 4px; flex-wrap: wrap; justify-content: center; margin: 18px auto 28px; background: #0a1f33; border: 1px solid #1e425f; border-radius: 999px; padding: 5px; box-shadow: 0 8px 22px rgba(0,0,0,.28); }
@@ -430,6 +431,7 @@ code.k { background: var(--bg); border: 1px solid var(--border); border-radius: 
 .lp-price-card p { margin: 0 0 10px; }
 .lp-price-card .lp-check-dark { margin-bottom: 16px; }
 .lp-price-trial { background: #22c55e; border-color: #22c55e; }
+.lp-price-trial .lp-kicker-dark { color: #04160a; }
 .lp-price-trial .lp-lead-dark, .lp-price-trial .lp-check-dark li { color: #04160a; }
 .lp-price-trial .lp-check-dark li::before { color: #04160a; }
 .lp-price-hot { border-color: #22c55e; border-width: 2px; }

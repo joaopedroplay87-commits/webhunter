@@ -155,20 +155,37 @@ document.querySelectorAll("[data-go-auth]").forEach((b) => {
   });
 });
 
-// Abas da demonstração da landing: trocam só quando a pessoa clica.
-// Nada de troca automática.
+// Abas da demonstração da landing: trocam sozinhas a cada 5 segundos
+// (Buscar → Revisar → Enviar → Conversas, em loop). Clicar numa aba
+// escolhe ela na hora e reinicia a contagem dos 5 segundos.
+const LP_TABS = ["buscar", "revisar", "enviar", "conversas"];
+let lpTabTimer = null;
+function selectLpTab(name) {
+  document.querySelectorAll(".lp-tab").forEach((x) => {
+    const on = x.dataset.tab === name;
+    x.classList.toggle("on", on);
+    x.setAttribute("aria-selected", on ? "true" : "false");
+  });
+  document.querySelectorAll(".lp-panel").forEach((p) => {
+    p.hidden = p.id !== "lp-panel-" + name;
+  });
+}
+function restartLpTabTimer() {
+  if (lpTabTimer) clearInterval(lpTabTimer);
+  lpTabTimer = setInterval(() => {
+    if (document.getElementById("landing-screen").hidden) return;
+    const tabs = document.querySelectorAll(".lp-tab");
+    const cur = [...tabs].findIndex((x) => x.classList.contains("on"));
+    selectLpTab(LP_TABS[(cur + 1) % LP_TABS.length]);
+  }, 5000);
+}
 document.querySelectorAll(".lp-tab").forEach((t) => {
   t.addEventListener("click", () => {
-    document.querySelectorAll(".lp-tab").forEach((x) => {
-      const on = x === t;
-      x.classList.toggle("on", on);
-      x.setAttribute("aria-selected", on ? "true" : "false");
-    });
-    document.querySelectorAll(".lp-panel").forEach((p) => {
-      p.hidden = p.id !== "lp-panel-" + t.dataset.tab;
-    });
+    selectLpTab(t.dataset.tab);
+    restartLpTabTimer();
   });
 });
+restartLpTabTimer();
 
 // Botão da demonstração que abre outra aba (ex.: "Revisar 13 sem site").
 document.querySelectorAll("[data-open-tab]").forEach((b) => {
