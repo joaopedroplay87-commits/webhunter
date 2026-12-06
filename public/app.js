@@ -48,7 +48,10 @@ async function api(path, opts = {}) {
   let data = {};
   try { data = await res.json(); } catch { /* resposta vazia */ }
   if (!res.ok) {
-    if (res.status === 401 && token) { logout(false); }
+    // Só desloga quando o servidor diz que a sessão expirou de verdade
+    // (code "session_expired"). Um 401 de outro motivo (ou uma requisição
+    // antiga, com um token já trocado) nunca derruba a sessão daqui.
+    if (res.status === 401 && token && data.code === "session_expired") { logout(false); }
     const err = new Error(data.error || "Algo deu errado. Tente de novo.");
     err.status = res.status;
     throw err;
@@ -359,6 +362,9 @@ function companyCard(c) {
         <button type="button" class="btn btn-navy small" data-save-phone="${c.id}">Salvar número</button>
         <button type="button" class="btn btn-ghost small" data-fav="${c.id}">${c.favorite ? "Tirar dos favoritos" : "Marcar favorito"}</button>
       </div>
+      <div class="row" style="margin-top:8px">
+        <button type="button" class="btn btn-danger small" data-del-lead="${c.id}">Excluir lead</button>
+      </div>
     </details>
   </article>`;
 }
@@ -401,6 +407,17 @@ function bindCompanyCards(companies, refresh) {
       const c = byId.get(id);
       try {
         await post(`/api/leads/${id}`, { favorite: !(c && c.favorite) });
+        if (refresh) refresh();
+      } catch (e) { toast(e.message); }
+    }),
+  );
+  root().querySelectorAll("[data-del-lead]").forEach((b) =>
+    b.addEventListener("click", async () => {
+      const id = b.getAttribute("data-del-lead");
+      if (b.dataset.confirm2 !== "1") { b.dataset.confirm2 = "1"; b.textContent = "Tem certeza? Toque de novo para excluir"; return; }
+      try {
+        await api(`/api/leads/${id}`, { method: "DELETE" });
+        toast("Lead excluído.");
         if (refresh) refresh();
       } catch (e) { toast(e.message); }
     }),
@@ -593,10 +610,9 @@ async function screenSearch() {
           ? "Seus 10 leads do teste grátis já foram revelados. Libere o acesso completo com Pix para continuar buscando."
           : "Nenhuma empresa nova com esses filtros. Tente outra cidade ou segmento."}</p></section>`;
       } else {
-        box.innerHTML = `
-          <p style="font-weight:700">${data.found.length} empresa(s) encontrada(s) · total de leads revelados: ${data.totalDiscovered}${data.cappedByTrial ? " · o teste grátis limita o total a 10 leads" : ""}${typeof data.searchesRemainingToday === "number" && data.searchesRemainingToday >= 0 ? ` · restam ${data.searchesRemainingToday} buscas hoje no seu plano` : ""}</p>
-          ${data.found.map(companyCard).join("")}`;
-        bindCompanyCards(data.found, () => screenSearch());
+        // Terminou de buscar (ou parou no meio): vai direto para Meus leads,
+        // com os leads já salvos na lista. Não para na tela de Buscar.
+        go("leads");
       }
     } catch (e) {
       clearInterval(timer);
@@ -664,7 +680,76 @@ async function leadsScreen({ onlyDiscovered, title }) {
 }
 
 function screenLeads() { return leadsScreen({ onlyDiscovered: true, title: "Meus leads" }); }
-function screenConversations() { return leadsScreen({ onlyDiscovered: false, title: "Conversas" }); }
+// Conversas de verdade: só os leads que o usuário encontrou e que já estão
+// em andamento (contatado, respondeu, interessado ou fechado), com o último
+// envio de cada um. Não é o catálogo inteiro: empresa sem contato não é
+// conversa.
+const CONVERSATION_STATUSES = ["contatado", "respondeu", "interessado", "fechado"];
+
+async function screenConversations() {
+  const [companiesData, historyData] = await Promise.all([api("/api/companies"), api("/api/history")]);
+  const lastByCompany = new Map();
+  for (const h of historyData.entries) {
+    if (h.companyId && !lastByCompany.has(h.companyId)) lastByCompany.set(h.companyId, h);
+  }
+  const base = companiesData.companies.filter((c) => c.discovered && CONVERSATION_STATUSES.includes(c.status));
+  root().innerHTML = `
+    <p class="muted small" style="margin-top:0">O que foi enviado para cada lead e o que ele respondeu.</p>
+    <section class="card">
+      <label for="conv-q">Buscar conversa</label>
+      <input type="text" id="conv-q" maxlength="120" placeholder="Buscar por nome, cidade ou segmento">
+      <div class="grid2">
+        <div><label for="conv-status">Status</label>
+          <select id="conv-status"><option value="">Todos os status</option>${CONVERSATION_STATUSES.map((v) => `<option value="${v}">${esc(STATUS_LABELS[v])}</option>`).join("")}</select></div>
+        <div><label for="conv-order">Ordenar</label>
+          <select id="conv-order"><option value="recentes">Mais recentes</option><option value="antigas">Mais antigas</option><option value="nome">Nome (A a Z)</option></select></div>
+      </div>
+    </section>
+    <p id="conv-count" style="font-weight:700;margin:14px 0 10px"></p>
+    <div id="conv-list"></div>`;
+  function apply() {
+    const q = $("#conv-q").value.trim().toLowerCase();
+    const st = $("#conv-status").value;
+    const order = $("#conv-order").value;
+    let list = base;
+    if (q) list = list.filter((c) => c.name.toLowerCase().includes(q) || c.city.toLowerCase().includes(q) || c.segment.toLowerCase().includes(q));
+    if (st) list = list.filter((c) => c.status === st);
+    list = [...list].sort((a, b) => {
+      if (order === "nome") return a.name.localeCompare(b.name);
+      const da = lastByCompany.get(a.id)?.createdAt ?? "";
+      const db = lastByCompany.get(b.id)?.createdAt ?? "";
+      return order === "antigas" ? da.localeCompare(db) : db.localeCompare(da);
+    });
+    $("#conv-count").textContent = `${list.length} conversa${list.length === 1 ? "" : "s"}`;
+    $("#conv-list").innerHTML = list.length ? list.map((c) => {
+      const last = lastByCompany.get(c.id);
+      const wa = c.phoneKind === "mobile"
+        ? `<button type="button" class="btn btn-wa" data-wa="${c.id}" style="width:100%;margin-top:10px">Continuar no WhatsApp</button>`
+        : c.phoneKind === "landline"
+          ? `<p class="small" style="margin:10px 0 0">Telefone fixo — sem WhatsApp. <a href="tel:+${esc(String(c.phone).replace(/\D/g, ""))}">Ligar ${esc(fmtPhone(c.phone))}</a></p>`
+          : "";
+      return `
+      <article class="card">
+        <div class="lead-head">
+          <p class="lead-name">${esc(c.name)}</p>
+          <span class="chip green">${esc(STATUS_LABELS[c.status] || c.status)}</span>
+        </div>
+        <p class="small muted" style="margin:4px 0">${esc(c.city)}/${esc(c.state)}${c.phone ? ` · ${esc(fmtPhone(c.phone))}` : ""}${last ? ` · último envio ${esc(new Date(last.createdAt).toLocaleDateString("pt-BR"))}` : ""}</p>
+        ${last ? `<p class="small" style="white-space:pre-wrap;margin:6px 0 0"><span style="font-weight:700">Você enviou: </span>${esc(last.message)}</p>` : ""}
+        <p class="small muted" style="margin:8px 0 0">${c.status === "respondeu" || c.status === "interessado" || c.status === "fechado" ? "O lead respondeu. Continue a conversa no WhatsApp dele." : "Mensagem enviada, aguardando resposta do lead."}</p>
+        ${wa}
+      </article>`;
+    }).join("") : `<section class="card"><p style="margin:0">Nenhuma conversa ainda. Quando você chamar um lead no WhatsApp, a conversa aparece aqui.</p></section>`;
+    root().querySelectorAll("#conv-list [data-wa]").forEach((b) =>
+      b.addEventListener("click", () => openWhats(base.find((c) => c.id === Number(b.getAttribute("data-wa"))))),
+    );
+  }
+  ["conv-q", "conv-status", "conv-order"].forEach((id) => {
+    $(`#${id}`).addEventListener("input", apply);
+    $(`#${id}`).addEventListener("change", apply);
+  });
+  apply();
+}
 
 async function screenHistory() {
   const data = await api("/api/history");
@@ -1291,6 +1376,68 @@ async function screenAccount() {
   });
 }
 
+// ---------- suporte: conversas (mensagem original + respostas) ----------
+// Um cartão de conversa de suporte: assunto, selo Aguardando/Respondida,
+// a mensagem original, as respostas e a caixinha de responder. Usado na
+// tela Suporte (conversas do próprio usuário) e na aba Suporte do
+// administrador (conversas de todos, com nome e e-mail).
+function supportThreadCard(t, { showUser }) {
+  const userLabel = showUser ? t.userName : "Você";
+  const n = t.replies.length;
+  return `
+  <article class="card" data-thread="${t.id}">
+    <div class="lead-head">
+      <p class="lead-name">${esc(t.subject)}</p>
+      ${t.status === "respondida" ? '<span class="chip green">Respondida</span>' : '<span class="chip amber">Aguardando resposta</span>'}
+    </div>
+    <p class="small muted" style="margin:4px 0">${showUser ? `${esc(t.userName)} · ${esc(t.userEmail)} · ` : ""}${esc(fmtDate(t.createdAt))}</p>
+    <button type="button" class="btn btn-ghost small" data-thread-toggle="${t.id}" data-thread-count="${n}">Ver conversa${n ? ` (${n} resposta${n === 1 ? "" : "s"})` : ""}</button>
+    <div data-thread-body="${t.id}" hidden style="margin-top:10px">
+      <div class="thread-msg">
+        <p class="small" style="font-weight:700;margin:0">${esc(userLabel)} · ${esc(fmtDate(t.createdAt))}</p>
+        <p class="small" style="white-space:pre-wrap;margin:4px 0 0">${esc(t.body)}</p>
+      </div>
+      ${t.replies.map((r) => `
+        <div class="thread-msg ${r.authorRole === "suporte" ? "reply-support" : ""}" style="margin-top:8px">
+          <p class="small" style="font-weight:700;margin:0">${esc(r.authorRole === "suporte" ? "Suporte" : userLabel)} · ${esc(fmtDate(r.createdAt))}</p>
+          <p class="small" style="white-space:pre-wrap;margin:4px 0 0">${esc(r.body)}</p>
+        </div>`).join("")}
+      <form data-thread-reply="${t.id}" style="margin-top:10px">
+        <label for="reply-${t.id}">Sua resposta</label>
+        <textarea id="reply-${t.id}" rows="3" maxlength="2000" placeholder="Escreva aqui e a conversa continua dentro do WebHunter"></textarea>
+        <p class="small" role="status" data-reply-msg="${t.id}"></p>
+        <button type="submit" class="btn btn-green small">Enviar resposta</button>
+      </form>
+    </div>
+  </article>`;
+}
+
+function bindSupportThreads(reload) {
+  root().querySelectorAll("[data-thread-toggle]").forEach((b) =>
+    b.addEventListener("click", () => {
+      const id = b.getAttribute("data-thread-toggle");
+      const body = root().querySelector(`[data-thread-body="${id}"]`);
+      const wasHidden = body.hidden;
+      body.hidden = !wasHidden;
+      const n = Number(b.getAttribute("data-thread-count") || 0);
+      b.textContent = wasHidden ? "Fechar conversa" : `Ver conversa${n ? ` (${n} resposta${n === 1 ? "" : "s"})` : ""}`;
+    }),
+  );
+  root().querySelectorAll("[data-thread-reply]").forEach((form) =>
+    form.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const id = form.getAttribute("data-thread-reply");
+      const ta = form.querySelector("textarea");
+      const msg = root().querySelector(`[data-reply-msg="${id}"]`);
+      try {
+        await post(`/api/support/${id}/reply`, { body: ta.value });
+        toast("Resposta enviada.");
+        if (reload) await reload();
+      } catch (e2) { msg.innerHTML = `<span class="error">${esc(e2.message)}</span>`; }
+    }),
+  );
+}
+
 async function screenSupport() {
   root().innerHTML = `
     <section class="card">
@@ -1304,7 +1451,9 @@ async function screenSupport() {
         <p id="sup-msg" class="small" role="status"></p>
         <button type="submit" class="btn btn-green">Enviar mensagem</button>
       </form>
-    </section>`;
+    </section>
+    <h2 class="font-display" style="font-size:18px;margin:18px 0 10px">Minhas conversas com o suporte</h2>
+    <div id="my-support"><p class="muted">Carregando suas conversas...</p></div>`;
   $("#support-form").addEventListener("submit", async (e) => {
     e.preventDefault();
     const msg = $("#sup-msg");
@@ -1312,8 +1461,23 @@ async function screenSupport() {
       await post("/api/support", { subject: $("#sup-subject").value, body: $("#sup-body").value });
       msg.innerHTML = '<span class="ok-msg">Mensagem enviada. A resposta do suporte aparece aqui mesmo, dentro do app.</span>';
       e.target.reset();
+      await loadMySupport();
     } catch (e2) { msg.innerHTML = `<span class="error">${esc(e2.message)}</span>`; }
   });
+  await loadMySupport();
+  async function loadMySupport() {
+    const box = $("#my-support");
+    if (!box) return;
+    try {
+      const data = await api("/api/support");
+      box.innerHTML = data.threads.length
+        ? data.threads.map((t) => supportThreadCard(t, { showUser: false })).join("")
+        : `<section class="card"><p style="margin:0">Você ainda não falou com o suporte. Envie sua primeira mensagem no formulário acima.</p></section>`;
+      bindSupportThreads(loadMySupport);
+    } catch (e) {
+      box.innerHTML = `<section class="card"><p class="error" role="alert">${esc(e.message)}</p></section>`;
+    }
+  }
 }
 
 async function screenFeedback() {
@@ -1570,39 +1734,60 @@ async function renderAdminSaldo() {
   draw();
 }
 
+// ---------- área do administrador ----------
+// A troca de aba é instantânea: a barra de abas renderiza na hora e os dados
+// de cada aba carregam depois, cada um com o próprio erro. Antes, a troca
+// esperava 3 requisições juntas antes de renderizar qualquer coisa e, se uma
+// delas falhasse, a aba nem trocava e nada explicava o que houve — era o
+// "só troca no segundo clique". E um 401 de uma requisição antiga derrubava
+// a sessão inteira (o api() agora só desloga com session_expired).
 async function screenAdmin(tab) {
-  const [overview, usersData, paymentsData] = await Promise.all([
-    api("/api/admin/overview"), api("/api/admin/users"), api("/api/admin/payments"),
-  ]);
-  const o = overview;
-  const pending = paymentsData.payments.filter((p) => p.status === "pendente");
-  const decided = paymentsData.payments.filter((p) => p.status !== "pendente");
-  const payCard = (p) => `
-    <article class="card">
-      <div class="lead-head">
-        <p class="lead-name">${esc(p.payerName || p.userName)}</p>
-        <span class="chip ${p.status === "pendente" ? "amber" : p.status === "confirmado" ? "green" : ""}">${esc(p.status)}</span>
-      </div>
-      <p class="small" style="margin:4px 0">Conta: ${esc(p.userName)} · ${esc(p.userEmail)}</p>
-      <p class="small" style="margin:2px 0">Plano ${p.tier === "ultra" ? "Ultra" : "Pro"}${p.material ? " + material Como vender sites com IA" : ""} · <b>${brl(p.totalCents / 100)}</b></p>
-      ${p.payerPhone ? `<p class="small" style="margin:2px 0">Celular de quem pagou: ${esc(p.payerPhone)}</p>` : ""}
-      <p class="small muted" style="margin:2px 0">Pedido em ${esc(fmtDate(p.createdAt))}${p.decidedAt ? ` · decidido em ${esc(fmtDate(p.decidedAt))}` : ""}</p>
-      ${p.status === "pendente" ? `
-        <p class="small">Confira no extrato do seu banco: nome de quem pagou, valor de ${brl(p.totalCents / 100)} e o horário do pedido.</p>
-        <div class="row">
-          <button type="button" class="btn btn-green" data-confirm="${p.id}">Confirmar pagamento e liberar</button>
-          <button type="button" class="btn btn-danger" data-reject="${p.id}">Recusar</button>
-        </div>` : ""}
-    </article>`;
   root().innerHTML = `
     <div class="chips" role="tablist" aria-label="Área do administrador" style="margin-bottom:12px">
       <button type="button" class="chip-btn ${tab === "visao" ? "on" : ""}" data-tab="visao">Visão geral</button>
-      <button type="button" class="chip-btn ${tab === "pagamentos" ? "on" : ""}" data-tab="pagamentos">Confirmar pagamentos ${pending.length ? `(${pending.length})` : ""}</button>
+      <button type="button" class="chip-btn ${tab === "pagamentos" ? "on" : ""}" data-tab="pagamentos">Confirmar pagamentos <span data-count-payments></span></button>
+      <button type="button" class="chip-btn ${tab === "suporte" ? "on" : ""}" data-tab="suporte">Suporte <span data-count-support></span></button>
       <button type="button" class="chip-btn ${tab === "usuarios" ? "on" : ""}" data-tab="usuarios">Usuários</button>
       <button type="button" class="chip-btn ${tab === "saldo" ? "on" : ""}" data-tab="saldo">Saldo</button>
     </div>
-    ${tab === "saldo" ? '<div id="admin-saldo"><p class="muted">Carregando o Mercado Pago...</p></div>' : ""}
-    ${tab === "visao" ? `
+    <div id="admin-content"><p class="muted">Carregando...</p></div>`;
+  root().querySelectorAll("[data-tab]").forEach((b) =>
+    b.addEventListener("click", () => screenAdmin(b.getAttribute("data-tab"))),
+  );
+  // Contadores das abas, em segundo plano: se falharem, o rótulo fica sem
+  // número, mas a troca de aba já aconteceu.
+  api("/api/admin/payments").then((d) => {
+    const n = d.payments.filter((p) => p.status === "pendente").length;
+    const el = root().querySelector("[data-count-payments]");
+    if (el && n) el.textContent = `(${n})`;
+  }).catch(() => {});
+  api("/api/admin/support").then((d) => {
+    const n = d.threads.filter((t) => t.status === "aguardando").length;
+    const el = root().querySelector("[data-count-support]");
+    if (el && n) el.textContent = `(${n})`;
+  }).catch(() => {});
+  const content = $("#admin-content");
+  if (!content) return;
+  try {
+    if (tab === "visao") await renderAdminOverview(content);
+    else if (tab === "pagamentos") await renderAdminPayments(content);
+    else if (tab === "usuarios") await renderAdminUsers(content);
+    else if (tab === "suporte") await renderAdminSupport(content);
+    else if (tab === "saldo") {
+      content.innerHTML = '<div id="admin-saldo"><p class="muted">Carregando o Mercado Pago...</p></div>';
+      renderAdminSaldo();
+    }
+  } catch (e) {
+    const box = $("#admin-content");
+    if (!box) return;
+    box.innerHTML = `<section class="card"><p class="error" role="alert">${esc(e.message)}</p><button type="button" class="btn btn-ghost small" id="admin-retry">Tentar de novo</button></section>`;
+    $("#admin-retry").addEventListener("click", () => screenAdmin(tab));
+  }
+}
+
+async function renderAdminOverview(content) {
+  const o = await api("/api/admin/overview");
+  content.innerHTML = `
       <section class="card"><h2 class="font-display">Vendas</h2>
         <div class="grid2">
           <div><div class="stat-num">${brl(o.totalRevenueCents / 100)}</div><div class="stat-label">receita confirmada</div></div>
@@ -1622,30 +1807,33 @@ async function screenAdmin(tab) {
           <div><div class="stat-num">${o.supportMessages}</div><div class="stat-label">mensagens de suporte</div></div>
           <div><div class="stat-num">${o.feedbackCount}</div><div class="stat-label">feedbacks recebidos</div></div>
         </div>
-      </section>` : ""}
-    ${tab === "pagamentos" ? `
+      </section>`;
+}
+
+async function renderAdminPayments(content) {
+  const paymentsData = await api("/api/admin/payments");
+  const pending = paymentsData.payments.filter((p) => p.status === "pendente");
+  const decided = paymentsData.payments.filter((p) => p.status !== "pendente");
+  const payCard = (p) => `
+    <article class="card">
+      <div class="lead-head">
+        <p class="lead-name">${esc(p.payerName || p.userName)}</p>
+        <span class="chip ${p.status === "pendente" ? "amber" : p.status === "confirmado" ? "green" : ""}">${esc(p.status)}</span>
+      </div>
+      <p class="small" style="margin:4px 0">Conta: ${esc(p.userName)} · ${esc(p.userEmail)}</p>
+      <p class="small" style="margin:2px 0">Plano ${p.tier === "ultra" ? "Ultra" : "Pro"}${p.material ? " + material Como vender sites com IA" : ""} · <b>${brl(p.totalCents / 100)}</b></p>
+      ${p.payerPhone ? `<p class="small" style="margin:2px 0">Celular de quem pagou: ${esc(p.payerPhone)}</p>` : ""}
+      <p class="small muted" style="margin:2px 0">Pedido em ${esc(fmtDate(p.createdAt))}${p.decidedAt ? ` · decidido em ${esc(fmtDate(p.decidedAt))}` : ""}</p>
+      ${p.status === "pendente" ? `
+        <p class="small">Confira no extrato do seu banco: nome de quem pagou, valor de ${brl(p.totalCents / 100)} e o horário do pedido.</p>
+        <div class="row">
+          <button type="button" class="btn btn-green" data-confirm="${p.id}">Confirmar pagamento e liberar</button>
+          <button type="button" class="btn btn-danger" data-reject="${p.id}">Recusar</button>
+        </div>` : ""}
+    </article>`;
+  content.innerHTML = `
       ${pending.length ? pending.map(payCard).join("") : `<section class="card"><p style="margin:0">Nenhum pedido aguardando confirmação.</p></section>`}
-      ${decided.length ? `<h2 class="font-display" style="font-size:18px;margin:18px 0 10px">Pedidos já decididos</h2>${decided.map(payCard).join("")}` : ""}` : ""}
-    ${tab === "usuarios" ? `
-      <section class="card">
-        <table class="users"><thead><tr><th>Conta</th><th>Plano</th><th></th></tr></thead>
-        <tbody>
-          ${usersData.users.map((u) => `
-            <tr>
-              <td><b>${esc(u.name)}</b><br><span class="muted">${esc(u.email)}</span><br><span class="muted">desde ${esc(fmtDate(u.createdAt))}</span>${u.isAdmin ? '<br><span class="chip green">Administrador</span>' : ""}</td>
-              <td>${u.plan === "active" ? `Ativo (${u.planTier === "ultra" ? "Ultra" : "Pro"})${u.planExpiresAt ? `<br><span class="muted">até ${esc(fmtDate(u.planExpiresAt))}</span>` : ""}` : u.planExpired ? `<span class="chip amber">Plano vencido</span>` : "Teste grátis"}</td>
-              <td>
-                ${u.plan !== "active" ? `<button type="button" class="btn btn-navy small" data-activate="${u.id}">Liberar Pro</button>
-                <button type="button" class="btn btn-ghost small" data-activate-ultra="${u.id}">Liberar Ultra</button>`
-                : `<button type="button" class="btn btn-danger small" data-revoke="${u.id}">Voltar ao teste</button>`}
-              </td>
-            </tr>`).join("")}
-        </tbody></table>
-      </section>` : ""}`;
-  root().querySelectorAll("[data-tab]").forEach((b) =>
-    b.addEventListener("click", () => screenAdmin(b.getAttribute("data-tab"))),
-  );
-  if (tab === "saldo") renderAdminSaldo();
+      ${decided.length ? `<h2 class="font-display" style="font-size:18px;margin:18px 0 10px">Pedidos já decididos</h2>${decided.map(payCard).join("")}` : ""}`;
   root().querySelectorAll("[data-confirm]").forEach((b) =>
     b.addEventListener("click", async () => {
       if (b.dataset.confirm2 !== "1") { b.dataset.confirm2 = "1"; b.textContent = "Tem certeza? Toque de novo para liberar"; return; }
@@ -1660,6 +1848,26 @@ async function screenAdmin(tab) {
       catch (e) { toast(e.message); }
     }),
   );
+}
+
+async function renderAdminUsers(content) {
+  const usersData = await api("/api/admin/users");
+  content.innerHTML = `
+      <section class="card">
+        <table class="users"><thead><tr><th>Conta</th><th>Plano</th><th></th></tr></thead>
+        <tbody>
+          ${usersData.users.map((u) => `
+            <tr>
+              <td><b>${esc(u.name)}</b><br><span class="muted">${esc(u.email)}</span><br><span class="muted">desde ${esc(fmtDate(u.createdAt))}</span>${u.isAdmin ? '<br><span class="chip green">Administrador</span>' : ""}</td>
+              <td>${u.plan === "active" ? `Ativo (${u.planTier === "ultra" ? "Ultra" : "Pro"})${u.planExpiresAt ? `<br><span class="muted">até ${esc(fmtDate(u.planExpiresAt))}</span>` : ""}` : u.planExpired ? `<span class="chip amber">Plano vencido</span>` : "Teste grátis"}</td>
+              <td>
+                ${u.plan !== "active" ? `<button type="button" class="btn btn-navy small" data-activate="${u.id}">Liberar Pro</button>
+                <button type="button" class="btn btn-ghost small" data-activate-ultra="${u.id}">Liberar Ultra</button>`
+                : `<button type="button" class="btn btn-danger small" data-revoke="${u.id}">Voltar ao teste</button>`}
+              </td>
+            </tr>`).join("")}
+        </tbody></table>
+      </section>`;
   root().querySelectorAll("[data-activate]").forEach((b) =>
     b.addEventListener("click", async () => {
       try { await post(`/api/admin/users/${b.getAttribute("data-activate")}/activate`, { tier: "pro" }); toast("Plano Pro liberado."); screenAdmin("usuarios"); }
@@ -1678,6 +1886,14 @@ async function screenAdmin(tab) {
       catch (e) { toast(e.message); }
     }),
   );
+}
+
+async function renderAdminSupport(content) {
+  const data = await api("/api/admin/support");
+  content.innerHTML = data.threads.length
+    ? `<p class="muted small" style="margin-top:0">Conversas de suporte de todos os usuários. Responda aqui dentro do app.</p>` + data.threads.map((t) => supportThreadCard(t, { showUser: true })).join("")
+    : `<section class="card"><p style="margin:0">Nenhuma mensagem de suporte ainda.</p></section>`;
+  bindSupportThreads(() => screenAdmin("suporte"));
 }
 
 // ---------- início ----------
