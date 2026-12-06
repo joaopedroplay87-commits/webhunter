@@ -212,6 +212,10 @@ const IC = {
   more: svgIcon('<circle cx="12" cy="12" r="1"></circle><circle cx="19" cy="12" r="1"></circle><circle cx="5" cy="12" r="1"></circle>', true),
   x: svgIcon('<line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line>'),
   lock: svgIcon('<rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect><path d="M7 11V7a5 5 0 0 1 10 0v4"></path>'),
+  pin: svgIcon('<path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"></path><circle cx="12" cy="10" r="3"></circle>'),
+  building: svgIcon('<path d="M4 21V5.5A1.5 1.5 0 0 1 5.5 4h8A1.5 1.5 0 0 1 15 5.5V21"></path><path d="M15 10h3.5A1.5 1.5 0 0 1 20 11.5V21"></path><path d="M2.5 21h19"></path><path d="M7.5 8h1.6M11 8h1.6M7.5 12h1.6M11 12h1.6M7.5 16h1.6M11 16h1.6"></path>'),
+  chevrons: svgIcon('<polyline points="7 9 12 4 17 9"></polyline><polyline points="7 15 12 20 17 15"></polyline>'),
+  check: svgIcon('<polyline points="20 6 9 17 4 12"></polyline>'),
 };
 
 // ---------- navegação ----------
@@ -545,16 +549,61 @@ async function screenHome() {
   );
 }
 
+// Os 27 estados na ordem das UFs, como aparecem na lista do seletor de Estado
+// (igual à versão de teste). Os nomes não estão no catálogo (só a UF),
+// por isso a lista vive aqui; as cidades vêm do servidor (/api/dashboard).
+const BRAZIL_STATES = [
+  { uf: "AC", name: "Acre" },
+  { uf: "AL", name: "Alagoas" },
+  { uf: "AM", name: "Amazonas" },
+  { uf: "AP", name: "Amapá" },
+  { uf: "BA", name: "Bahia" },
+  { uf: "CE", name: "Ceará" },
+  { uf: "DF", name: "Distrito Federal" },
+  { uf: "ES", name: "Espírito Santo" },
+  { uf: "GO", name: "Goiás" },
+  { uf: "MA", name: "Maranhão" },
+  { uf: "MG", name: "Minas Gerais" },
+  { uf: "MS", name: "Mato Grosso do Sul" },
+  { uf: "MT", name: "Mato Grosso" },
+  { uf: "PA", name: "Pará" },
+  { uf: "PB", name: "Paraíba" },
+  { uf: "PE", name: "Pernambuco" },
+  { uf: "PI", name: "Piauí" },
+  { uf: "PR", name: "Paraná" },
+  { uf: "RJ", name: "Rio de Janeiro" },
+  { uf: "RN", name: "Rio Grande do Norte" },
+  { uf: "RO", name: "Rondônia" },
+  { uf: "RR", name: "Roraima" },
+  { uf: "RS", name: "Rio Grande do Sul" },
+  { uf: "SC", name: "Santa Catarina" },
+  { uf: "SE", name: "Sergipe" },
+  { uf: "SP", name: "São Paulo" },
+  { uf: "TO", name: "Tocantins" },
+];
+
 async function screenSearch() {
   const d = await api("/api/dashboard");
+  // Seletores de Estado e Cidade: "" no estado = Brasil todo; cidade nula =
+  // todas as cidades (do estado escolhido ou do Brasil todo).
+  let selState = "";
+  let selCity = null;
+  const stateName = (uf) => BRAZIL_STATES.find((s) => s.uf === uf)?.name ?? "";
   root().innerHTML = `
     <section class="card">
       <h2 class="font-display">Encontrar empresas</h2>
-      <label for="search-city">Cidade</label>
-      <select id="search-city">
-        <option value="">Todas as cidades</option>
-        ${d.cities.map((c) => `<option value="${esc(c.name)}|${esc(c.state)}">${esc(c.name)} (${esc(c.state)}) · ${c.count}</option>`).join("")}
-      </select>
+      <p style="font-weight:600;font-size:14px;margin:10px 0 6px">Estado</p>
+      <button type="button" class="picker-btn" id="search-state" aria-haspopup="listbox" aria-label="Escolher estado da busca">
+        <span class="picker-ic">${IC.pin}</span>
+        <span class="picker-label" id="search-state-label">Todos os estados (Brasil todo)</span>
+        <span class="picker-ic">${IC.chevrons}</span>
+      </button>
+      <p style="font-weight:600;font-size:14px;margin:10px 0 6px">Cidade</p>
+      <button type="button" class="picker-btn" id="search-city" aria-haspopup="listbox" aria-label="Escolher cidade da busca">
+        <span class="picker-ic">${IC.building}</span>
+        <span class="picker-label" id="search-city-label">Todas as cidades</span>
+        <span class="picker-ic">${IC.chevrons}</span>
+      </button>
       <p style="font-weight:600;font-size:14px;margin:10px 0 6px">Segmentos</p>
       <div class="chips" id="search-segments">
         ${d.segments.map((s) => `<button type="button" class="chip-btn ${segmentParam === s.name ? "on" : ""}" data-seg="${esc(s.name)}" aria-pressed="${segmentParam === s.name}">${esc(s.name)} · ${s.count}</button>`).join("")}
@@ -577,11 +626,94 @@ async function screenSearch() {
       else { chosen.add(name); b.classList.add("on"); b.setAttribute("aria-pressed", "true"); }
     }),
   );
+
+  // ---------- seletores de Estado e Cidade (igual à versão de teste) ----------
+  function renderPickerLabels() {
+    $("#search-state-label").textContent = selState ? `${stateName(selState)} (${selState})` : "Todos os estados (Brasil todo)";
+    $("#search-city-label").textContent = selCity ? `${selCity.name} (${selCity.state})` : "Todas as cidades";
+  }
+  function chooseState(uf) {
+    selState = uf;
+    // Cidade escolhida de outro estado não vale mais com o estado novo.
+    if (selCity && uf && selCity.state !== uf) selCity = null;
+    renderPickerLabels();
+  }
+  function chooseCity(c) {
+    selCity = c;
+    renderPickerLabels();
+  }
+  // Cidades do popup agrupadas por UF (grupos na ordem das UFs; dentro do
+  // grupo, a ordem do painel). Com um estado escolhido, só entram as cidades
+  // daquele estado. Os dados vêm do catálogo real, via /api/dashboard.
+  function cityGroups() {
+    const filtered = selState ? d.cities.filter((c) => c.state === selState) : d.cities;
+    const byState = new Map();
+    for (const c of filtered) {
+      const arr = byState.get(c.state) ?? [];
+      arr.push(c);
+      byState.set(c.state, arr);
+    }
+    return [...byState.entries()].sort((a, b) => a[0].localeCompare(b[0]));
+  }
+  const pickerOption = (value, selected, label) =>
+    `<button type="button" role="option" aria-selected="${selected}" class="picker-opt" data-pick="${esc(value)}"><span class="picker-check">${selected ? IC.check : ""}</span><span>${esc(label)}</span></button>`;
+  // Abre a lista por cima da tela. Tocar no fundo (ou Esc) fecha sem mudar
+  // a escolha; só o toque numa opção muda.
+  function openPicker(html) {
+    const modalRoot = $("#modal-root");
+    modalRoot.innerHTML = `<div class="modal-back"><div class="modal" role="listbox">${html}</div></div>`;
+    const back = modalRoot.querySelector(".modal-back");
+    function closePicker() {
+      document.removeEventListener("keydown", onKey);
+      modalRoot.innerHTML = "";
+    }
+    function onKey(e) { if (e.key === "Escape") closePicker(); }
+    back.addEventListener("click", (e) => { if (e.target === back) closePicker(); });
+    document.addEventListener("keydown", onKey);
+    return closePicker;
+  }
+  function openStatePicker() {
+    const closePicker = openPicker(
+      pickerOption("", selState === "", "Todos os estados (Brasil todo)") +
+      BRAZIL_STATES.map((s) => pickerOption(s.uf, selState === s.uf, `${s.name} (${s.uf})`)).join(""),
+    );
+    $("#modal-root").querySelectorAll("[data-pick]").forEach((b) =>
+      b.addEventListener("click", () => { closePicker(); chooseState(b.getAttribute("data-pick")); }),
+    );
+  }
+  function openCityPicker() {
+    const groups = cityGroups();
+    let html = pickerOption("", selCity === null, "Todas as cidades");
+    if (groups.length === 0) {
+      html += `<p class="muted" style="padding:10px 12px;margin:0">Nenhuma cidade com empresas nesse estado por enquanto.</p>`;
+    } else {
+      for (const [uf, list] of groups) {
+        html += `<div class="picker-group" aria-hidden="true">${esc(uf)}</div>`;
+        html += list.map((c) => pickerOption(`${c.name}|${c.state}`, selCity?.name === c.name && selCity?.state === c.state, `${c.name} (${c.state})`)).join("");
+      }
+    }
+    const closePicker = openPicker(html);
+    $("#modal-root").querySelectorAll("[data-pick]").forEach((b) =>
+      b.addEventListener("click", () => {
+        closePicker();
+        const v = b.getAttribute("data-pick");
+        if (!v) { chooseCity(null); return; }
+        const [name, state] = v.split("|");
+        chooseCity({ name, state });
+      }),
+    );
+  }
+  $("#search-state").addEventListener("click", openStatePicker);
+  $("#search-city").addEventListener("click", openCityPicker);
+
   $("#search-btn").addEventListener("click", async () => {
     const errEl = $("#search-error");
     errEl.hidden = true;
-    const cityVal = $("#search-city").value;
-    const [city, state] = cityVal ? cityVal.split("|") : ["", ""];
+    // Cidade escolhida busca só nela; estado com "Todas as cidades" busca no
+    // estado inteiro; "Brasil todo" busca no Brasil inteiro. O servidor já
+    // aceita cidade e estado e filtra pelos dois.
+    const city = selCity ? selCity.name : "";
+    const state = selCity ? selCity.state : selState;
     const progress = $("#search-progress");
     const bar = $("#search-bar");
     const text = $("#search-progress-text");
