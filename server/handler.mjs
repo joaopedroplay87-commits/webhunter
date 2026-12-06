@@ -10,6 +10,7 @@ import { readFileSync, existsSync, statSync } from "node:fs";
 import { dirname, join, extname, normalize } from "node:path";
 import { fileURLToPath } from "node:url";
 import { all, get, run, ensureDb, usingPostgres } from "./db.mjs";
+import { SITE_PROMPTS } from "./prompts-data.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = join(here, "..", "public");
@@ -807,6 +808,19 @@ route("GET", "/api/me", async (req, res) => {
     },
     sessionExpiresAt: new Date(user.session_expires_at).toISOString(),
   });
+});
+
+// Prompts de sites é recurso do plano pago: só quem tem Pro/Ultra ativo
+// (a mesma validade de 30 dias usada nos limites de busca e envio) ou é
+// admin recebe os textos e as imagens. O teste grátis recebe 403 sem
+// nenhum conteúdo de prompt — os prompts não vão para o app.js.
+route("GET", "/api/prompts", async (req, res) => {
+  const { user } = await requireUser(req);
+  const info = planInfoOf(user);
+  if (user.is_admin !== 1 && !info.active) {
+    throw httpError(403, "Prompts de sites é só para quem tem o plano Pro ou Ultra.");
+  }
+  sendJson(res, 200, { prompts: SITE_PROMPTS });
 });
 
 route("POST", "/api/change-password", async (req, res, body) => {
