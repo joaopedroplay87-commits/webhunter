@@ -612,9 +612,16 @@ async function screenSearch() {
       <button type="button" class="btn btn-green" id="search-btn" style="margin-top:16px">Buscar 10 contatos</button>
       <p class="hint" style="margin-top:8px">A busca revela empresas reais do catálogo que você ainda não encontrou. No teste grátis, o total de leads revelados é 10.</p>
       <div id="search-progress" hidden>
-        <p id="search-progress-text" style="font-weight:700">Procurando seus contatos 0 de 10</p>
-        <div class="progress"><div id="search-bar" style="width:0%"></div></div>
-        <button type="button" class="btn btn-ghost" id="search-stop" style="margin-top:10px">Parar busca</button>
+        <button type="button" class="btn btn-ghost" id="search-stop" style="width:auto"><span class="stop-square" aria-hidden="true"></span>Parar busca</button>
+        <p class="search-progress-line"><span id="search-progress-text">Procurando seus contatos: 0 de 10 contatos</span><b id="search-progress-pct">0%</b></p>
+        <div class="search-segs" id="search-segs" aria-hidden="true">${Array.from({ length: 10 }, () => '<span class="search-seg"></span>').join("")}</div>
+        <div class="search-boxes">
+          <div class="search-box"><p class="search-box-label">Leads importados</p><p class="search-box-value" id="search-imported">0</p></div>
+          <div class="search-box"><p class="search-box-label">Ignorados</p><p class="search-box-value" id="search-ignored">—</p><p class="search-box-detail" id="search-ignored-detail">calculando…</p></div>
+          <div class="search-box"><p class="search-box-label">Local</p><p class="search-box-value search-box-value-sm" id="search-local">Brasil todo</p></div>
+          <div class="search-box"><p class="search-box-label">Tempo restante</p><p class="search-box-value search-box-value-sm">alguns segundos</p><p class="search-box-detail">busca no catálogo local</p></div>
+        </div>
+        <button type="button" class="btn btn-ghost" id="search-see-leads" style="width:auto;margin-top:16px">${IC.users}Ver leads já encontrados</button>
       </div>
       <p id="search-error" class="error" role="alert" hidden></p>
     </section>
@@ -715,46 +722,83 @@ async function screenSearch() {
     // aceita cidade e estado e filtra pelos dois.
     const city = selCity ? selCity.name : "";
     const state = selCity ? selCity.state : selState;
-    const progress = $("#search-progress");
-    const bar = $("#search-bar");
-    const text = $("#search-progress-text");
     const btn = $("#search-btn");
-    progress.hidden = false;
+    const progressBox = $("#search-progress");
     btn.disabled = true;
-    let step = 0;
-    let stopped = false;
-    $("#search-stop").addEventListener("click", () => { stopped = true; }, { once: true });
-    const timer = setInterval(() => {
-      if (step < 10) { step++; text.textContent = `Procurando seus contatos ${step} de 10`; bar.style.width = `${step * 10}%`; }
-    }, 180);
+    progressBox.hidden = false;
+    // Local da busca (cidade, UF; estado; ou Brasil todo).
+    $("#search-local").textContent = selCity
+      ? `${selCity.name}, ${selCity.state}`
+      : selState
+        ? `${stateName(selState)}, ${selState}`
+        : "Brasil todo";
+    // Prévia sem gastar cota: os números reais do cartão de progresso
+    // (quem a busca encontraria, quem já foi salvo e quem não tem celular).
+    let preview;
     try {
-      const data = await post("/api/search", { city, state, segments: [...chosen], limit: 10 });
-      while (step < data.found.length && !stopped) {
-        step++;
-        text.textContent = `Procurando seus contatos ${step} de 10`;
-        bar.style.width = `${step * 10}%`;
-        await new Promise((r) => setTimeout(r, 120));
-      }
-      clearInterval(timer);
-      progress.hidden = true;
-      const box = $("#search-results");
-      if (data.found.length === 0) {
-        box.innerHTML = `<section class="card"><p style="margin:0">${data.cappedByTrial
-          ? "Seus 10 leads do teste grátis já foram revelados. Libere o acesso completo com Pix para continuar buscando."
-          : "Nenhuma empresa nova com esses filtros. Tente outra cidade ou segmento."}</p></section>`;
-      } else {
-        // Terminou de buscar (ou parou no meio): vai direto para Meus leads,
-        // com os leads já salvos na lista. Não para na tela de Buscar.
-        go("leads");
-      }
+      preview = await post("/api/search-preview", { city, state, segments: [...chosen] });
     } catch (e) {
-      clearInterval(timer);
-      progress.hidden = true;
+      progressBox.hidden = true;
       errEl.textContent = e.message;
       errEl.hidden = false;
-    } finally {
       btn.disabled = false;
+      return;
     }
+    $("#search-ignored").textContent = String(preview.alreadySaved + preview.noMobileNew);
+    $("#search-ignored-detail").textContent = `${preview.noMobileNew} sem celular · ${preview.alreadySaved} já salvos`;
+    let step = 0;
+    let stopped = false;
+    let done = false;
+    let timer = null;
+    const segs = [...progressBox.querySelectorAll(".search-seg")];
+    const render = () => {
+      $("#search-progress-text").textContent = `Procurando seus contatos: ${step} de 10 contatos`;
+      $("#search-progress-pct").textContent = `${step * 10}%`;
+      $("#search-imported").textContent = String(Math.min(step, preview.wouldFind));
+      segs.forEach((s, i) => {
+        s.classList.toggle("on", i < step);
+        s.classList.toggle("now", i === step && step < 10);
+      });
+    };
+    render();
+    const finish = async () => {
+      if (done) return;
+      done = true;
+      clearInterval(timer);
+      try {
+        const data = await post("/api/search", { city, state, segments: [...chosen], limit: Math.max(1, step) });
+        progressBox.hidden = true;
+        const box = $("#search-results");
+        if (data.found.length === 0) {
+          box.innerHTML = `<section class="card"><p style="margin:0">${data.cappedByTrial
+            ? "Seus 10 leads do teste grátis já foram revelados. Libere o acesso completo com Pix para continuar buscando."
+            : "Nenhuma empresa nova com esses filtros. Tente outra cidade ou segmento."}</p></section>`;
+        } else {
+          // Terminou de buscar (ou parou no meio): vai direto para Meus leads,
+          // com os leads já salvos na lista. Não para na tela de Buscar.
+          go("leads");
+        }
+      } catch (e) {
+        progressBox.hidden = true;
+        errEl.textContent = e.message;
+        errEl.hidden = false;
+      } finally {
+        btn.disabled = false;
+      }
+    };
+    $("#search-stop").addEventListener("click", () => { stopped = true; }, { once: true });
+    $("#search-see-leads").addEventListener("click", () => {
+      // Abandona a busca em andamento e mostra os leads já encontrados.
+      done = true;
+      clearInterval(timer);
+      btn.disabled = false;
+      go("leads");
+    }, { once: true });
+    timer = setInterval(() => {
+      if (stopped) { finish(); return; }
+      if (step < 10) { step++; render(); }
+      if (step >= 10) finish();
+    }, 450);
   });
 }
 

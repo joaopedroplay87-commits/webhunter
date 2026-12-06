@@ -192,6 +192,23 @@ label { font-weight: 600; font-size: 14px; }
 }
 .progress { height: 10px; border-radius: 999px; background: var(--border); overflow: hidden; }
 .progress > div { height: 100%; background: var(--accent); transition: width 0.3s; }
+
+/* ---------- tela de progresso da busca (igual à versão de teste) ---------- */
+#search-progress { margin-top: 16px; }
+.stop-square { display: inline-block; width: 14px; height: 14px; border: 2px solid currentColor; border-radius: 3px; }
+.search-progress-line { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; color: var(--dim); font-size: 15px; margin: 14px 0 0; }
+.search-progress-line b { color: var(--text); }
+.search-segs { display: flex; gap: 6px; margin-top: 8px; }
+.search-seg { height: 12px; flex: 1; border-radius: 999px; background: var(--border); }
+.search-seg.on { background: var(--accent); }
+.search-seg.now { background: #bbf7d0; }
+.search-boxes { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 16px; }
+.search-box { background: var(--bg); border-radius: 16px; padding: 14px; }
+.search-box-label { color: var(--dim); font-size: 13px; margin: 0; }
+.search-box-value { font-size: 30px; font-weight: 800; margin: 4px 0 0; }
+.search-box-value-sm { font-size: 20px; }
+.search-box-detail { color: var(--dim); font-size: 13px; margin: 2px 0 0; }
+
 table.users { width: 100%; border-collapse: collapse; font-size: 14px; }
 table.users td, table.users th { padding: 8px 6px; border-bottom: 1px solid var(--border); text-align: left; vertical-align: top; }
 details summary { cursor: pointer; font-weight: 700; }
