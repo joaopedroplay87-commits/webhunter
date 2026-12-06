@@ -442,7 +442,13 @@ function makePgImpl() {
 }
 
 // ---------------------------------------------------------------------------
-// Catálogo: importa as 716 empresas uma única vez (nos dois bancos)
+// Catálogo: importa de data/companies.json só as empresas que ainda não
+// estão no banco (nos dois bancos). É um upsert incremental, sem apagar
+// nada: roda a cada inicialização do servidor, compara o arquivo com o que
+// já existe e insere apenas as que faltam. A chave é o place_id (quando
+// existe), o nome+cidade+estado, ou o telefone — qualquer uma delas basta
+// para reconhecer uma empresa que já está no banco e não duplicá-la.
+// Leads, contas, mensagens e todo o resto nunca são tocados aqui.
 // ---------------------------------------------------------------------------
 
 async function seedCatalog(impl) {
@@ -450,17 +456,25 @@ async function seedCatalog(impl) {
   if (!existsSync(file)) return { inserted: 0, total: 0 };
   const catalog = JSON.parse(readFileSync(file, "utf8"));
   const existing = await impl.all(
-    "SELECT name, city, state, place_id FROM companies WHERE owner_user_id IS NULL",
+    "SELECT name, city, state, place_id, phone FROM companies WHERE owner_user_id IS NULL",
   );
   const keyOf = (name, city, state, placeId) =>
     placeId ? `pid:${placeId}` : `nome:${name.toLowerCase()}|${city.toLowerCase()}|${state.toLowerCase()}`;
-  const known = new Set(existing.map((r) => keyOf(r.name, r.city, r.state, r.place_id)));
+  const telKeyOf = (phone) => (phone ? `tel:${String(phone).replace(/\D/g, "")}` : null);
+  const known = new Set();
+  for (const r of existing) {
+    known.add(keyOf(r.name, r.city, r.state, r.place_id));
+    const tk = telKeyOf(r.phone);
+    if (tk) known.add(tk);
+  }
   const now = Date.now();
   const missing = [];
   for (const c of catalog) {
     const key = keyOf(c.name, c.city, c.state, c.placeId || null);
-    if (known.has(key)) continue;
+    const telKey = telKeyOf(c.phone);
+    if (known.has(key) || (telKey && known.has(telKey))) continue;
     known.add(key);
+    if (telKey) known.add(telKey);
     const status =
       c.siteStatus === "site fraco" || c.siteStatus === "site próprio" ? c.siteStatus : "sem site";
     missing.push([
