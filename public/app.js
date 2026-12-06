@@ -343,6 +343,7 @@ function companyCard(c) {
     <p class="small muted" style="margin:4px 0">${esc(c.segment)} · ${esc(c.city)}/${esc(c.state)}</p>
     <p class="small" style="margin:2px 0">${esc(c.address)}</p>
     <p class="small" style="margin:6px 0">
+      ${c.isLastSearch ? '<span class="chip green">Última busca</span>' : ""}
       <span class="chip ${c.siteStatus === "sem site" ? "amber" : ""}">${esc(c.siteStatus)}</span>
       <span class="chip">${esc(STATUS_LABELS[c.status] || c.status)}</span>
       ${c.favorite ? '<span class="chip green">★ Favorito</span>' : ""}
@@ -606,7 +607,7 @@ async function screenSearch() {
       </button>
       <p style="font-weight:600;font-size:14px;margin:10px 0 6px">Segmentos</p>
       <div class="chips" id="search-segments">
-        ${d.segments.map((s) => `<button type="button" class="chip-btn ${segmentParam === s.name ? "on" : ""}" data-seg="${esc(s.name)}" aria-pressed="${segmentParam === s.name}">${esc(s.name)} · ${s.count}</button>`).join("")}
+        ${d.segments.map((s) => `<button type="button" class="chip-btn ${segmentParam === s.name ? "on" : ""}" data-seg="${esc(s.name)}" aria-pressed="${segmentParam === s.name}">${esc(s.name)}</button>`).join("")}
       </div>
       <button type="button" class="btn btn-green" id="search-btn" style="margin-top:16px">Buscar 10 contatos</button>
       <p class="hint" style="margin-top:8px">A busca revela empresas reais do catálogo que você ainda não encontrou. No teste grátis, o total de leads revelados é 10.</p>
@@ -685,7 +686,7 @@ async function screenSearch() {
     const groups = cityGroups();
     let html = pickerOption("", selCity === null, "Todas as cidades");
     if (groups.length === 0) {
-      html += `<p class="muted" style="padding:10px 12px;margin:0">Nenhuma cidade com empresas nesse estado por enquanto.</p>`;
+      html += `<p class="muted" style="padding:10px 12px;margin:0">Nenhuma cidade disponível nesse estado por enquanto.</p>`;
     } else {
       for (const [uf, list] of groups) {
         html += `<div class="picker-group" aria-hidden="true">${esc(uf)}</div>`;
@@ -760,6 +761,13 @@ async function screenSearch() {
 async function leadsScreen({ onlyDiscovered, title }) {
   const data = await api("/api/companies");
   let companies = data.companies;
+  // Cidade da busca mais recente em primeiro (pedido do João): o servidor
+  // manda os lugares da última busca que encontrou leads
+  // (lastSearchPlaces, "Cidade|UF"); os leads desses lugares vêm antes dos
+  // outros, e dentro de cada grupo vale a data de descoberta, mais novo
+  // primeiro.
+  const lastSearchSet = new Set(data.lastSearchPlaces ?? []);
+  companies.forEach((c) => { c.isLastSearch = lastSearchSet.has(`${c.city}|${c.state}`); });
   if (onlyDiscovered) companies = companies.filter((c) => c.discovered);
   const cities = [...new Map(companies.map((c) => [`${c.city}|${c.state}`, c])).values()];
   const segments = [...new Set(companies.map((c) => c.segment))].sort();
@@ -798,6 +806,13 @@ async function leadsScreen({ onlyDiscovered, title }) {
     if ($("#lead-phone").checked) list = list.filter((c) => c.phone);
     if ($("#lead-fav").checked) list = list.filter((c) => c.favorite);
     if ($("#lead-mine").checked) list = list.filter((c) => !c.isReal);
+    list = [...list].sort((a, b) => {
+      const pin = Number(b.isLastSearch) - Number(a.isLastSearch);
+      if (pin !== 0) return pin;
+      const byDate = (b.discoveredAt ?? "").localeCompare(a.discoveredAt ?? "");
+      if (byDate !== 0) return byDate;
+      return a.name.localeCompare(b.name);
+    });
     $("#lead-count").textContent = `${list.length} empresa(s)`;
     $("#lead-list").innerHTML = list.length
       ? list.map(companyCard).join("")
