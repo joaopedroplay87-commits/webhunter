@@ -1335,7 +1335,10 @@ route("POST", "/api/import", async (req, res, body) => {
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 'Importado pelo usuário', ?)`,
       [
         user.id, name, String(r.segment ?? "").slice(0, 80), String(r.address ?? "").slice(0, 240),
-        phone, normalized, String(r.website ?? "").trim() ? String(r.website).slice(0, 240) : null,
+        // Só grava o site quando é um endereço de verdade (http...). O texto
+        // "sem site" (ou qualquer outro texto) no campo do site vira null,
+        // para nunca renderizar um link quebrado no card do lead.
+        phone, normalized, /^https?:\/\//i.test(String(r.website ?? "").trim()) ? String(r.website).trim().slice(0, 240) : null,
         status, String(r.city ?? "").slice(0, 80), String(r.state ?? "").slice(0, 2).toUpperCase(), now,
       ],
     );
