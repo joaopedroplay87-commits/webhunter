@@ -78,7 +78,8 @@ function logout(callApi = true) {
   user = null;
   localStorage.removeItem(TOKEN_KEY);
   localStorage.removeItem(USER_KEY);
-  showAuth();
+  // Ao sair, volta para a página inicial (landing), não para o cadastro.
+  showLanding();
 }
 
 // Retorno do login com Google: o servidor redireciona para /#google=<json>
@@ -446,7 +447,16 @@ function companyCard(c) {
       ${c.favorite ? '<span class="chip green">★ Favorito</span>' : ""}
     </p>
     ${c.phone ? `<p class="small" style="margin:2px 0">Telefone: <b>${esc(fmtPhone(c.phone))}</b>${c.phoneKind === "mobile" ? ' · <span class="muted">celular (provável WhatsApp)</span>' : ' · <span class="muted">telefone fixo</span>'}</p>` : ""}
-    ${c.website ? `<p class="small" style="margin:2px 0">Site atual: <a href="${esc(c.website)}" target="_blank" rel="noopener">${esc(c.website)}</a></p>` : ""}
+    ${(() => {
+      // Só vira link quando o site é um endereço de verdade (http...).
+      // O catálogo antigo gravava o texto "sem site" no campo do site:
+      // nesses casos, e quando não há site, mostra "sem site" como texto
+      // simples, sem link (um link com href "sem site" levava a um 404).
+      const w = typeof c.website === "string" ? c.website.trim() : "";
+      if (/^https?:\/\//i.test(w)) return `<p class="small" style="margin:2px 0">Site atual: <a href="${esc(w)}" target="_blank" rel="noopener">${esc(w)}</a></p>`;
+      if (c.siteStatus === "sem site") return `<p class="small" style="margin:2px 0">Site atual: sem site</p>`;
+      return "";
+    })()}
     <div style="margin-top:10px">${wa}</div>
     <div class="row" style="margin-top:8px">
       <select data-status="${c.id}" aria-label="Status do lead ${esc(c.name)}">
@@ -1380,8 +1390,8 @@ async function openPix() {
   const benefits = () => [
     tier === "ultra" ? "Até 700 leads com WhatsApp por dia" : "Até 350 leads com WhatsApp por dia",
     "Até 200 envios de WhatsApp por dia",
-    "Conversas e respostas no próprio app",
-    "Lista de bloqueio e descadastro automáticos",
+    "Acompanhamento de quem foi contatado e respondeu",
+    "Suporte dentro do app",
   ];
   const total = () => PLAN_PRICES[tier] + (material ? MATERIAL_PRICE : 0);
 
