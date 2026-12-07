@@ -380,13 +380,47 @@ const STATUS_LABELS = {
 };
 
 function fillTemplate(text, c) {
-  return String(text)
+  let body = String(text);
+  // Trechos dos modelos padrão que afirmam que a empresa não tem site. Para
+  // lead com site fraco (ou com site próprio, lead antigo), a mensagem não
+  // pode afirmar isso: o texto muda conforme a situação do site do lead.
+  // "sem site" mantém o texto atual. Modelos personalizados do usuário não
+  // são tocados: só os trechos exatos dos modelos padrão são substituídos.
+  if (c.siteStatus === "site fraco" || c.siteStatus === "site próprio") {
+    const key = c.siteStatus === "site fraco" ? "weak" : "own";
+    for (const s of SITE_CLAIM_SWAPS) body = body.replaceAll(s.from, s[key]);
+  }
+  return body
     .replaceAll("{empresa}", c.name)
     .replaceAll("{ramo}", c.segment || "seu ramo")
     .replaceAll("{cidade}", c.city)
     .replaceAll("[Nome da empresa]", c.name)
     .replace(/\[Ramo[^\]]*\]/g, c.segment || "seu ramo");
 }
+
+// [trecho que afirma "não tem site", versão para site fraco, versão para site próprio]
+const SITE_CLAIM_SWAPS = [
+  {
+    from: "Encontrei a {empresa} no Google Maps procurando por {ramo} em {cidade} e reparei que vocês ainda não têm um site.",
+    weak: "Encontrei a {empresa} no Google Maps procurando por {ramo} em {cidade} e reparei que o site de vocês está bem desatualizado.",
+    own: "Encontrei a {empresa} no Google Maps procurando por {ramo} em {cidade} e vi que o site de vocês pode ficar bem melhor.",
+  },
+  {
+    from: "Hoje muita gente procura no Google antes de chamar, e quem não tem site acaba perdendo cliente para a concorrência.",
+    weak: "Hoje muita gente procura no Google antes de chamar, e um site fraco acaba perdendo cliente para a concorrência.",
+    own: "Hoje muita gente procura no Google antes de chamar, e quem tem o melhor site acaba levando o cliente.",
+  },
+  {
+    from: "Eu crio sites para {ramo}. Vi a {empresa} no Google Maps e notei que vocês ainda não têm site. Quer que eu te mostre rapidinho como ficaria um site de vocês?",
+    weak: "Eu crio sites para {ramo}. Vi a {empresa} no Google Maps e notei que o site de vocês está fraco e desatualizado. Quer que eu te mostre rapidinho como ele ficaria bem melhor?",
+    own: "Eu crio sites para {ramo}. Vi a {empresa} no Google Maps e achei que o site de vocês pode ficar bem melhor. Quer que eu te mostre rapidinho como ele ficaria?",
+  },
+  {
+    from: "Quando alguém procura {ramo} em {cidade} no Google, a {empresa} não aparece porque ainda não tem site. Quem aparece é a concorrência, e é para ela que o cliente liga.",
+    weak: "Quando alguém procura {ramo} em {cidade} no Google, a {empresa} aparece, mas o site está fraco e passa pouca confiança. Quem aparece bem é a concorrência, e é para ela que o cliente liga.",
+    own: "Quando alguém procura {ramo} em {cidade} no Google, a {empresa} aparece, mas um site mais moderno faria vocês se destacarem da concorrência.",
+  },
+];
 
 function companyCard(c) {
   const wa = c.phoneKind === "mobile"
@@ -634,6 +668,17 @@ const BRAZIL_STATES = [
 
 async function screenSearch() {
   const d = await api("/api/dashboard");
+  // Cota zerada: o botão nem deixa buscar (antes, a busca rodava e voltava
+  // 0). No teste grátis a cota é de leads com WhatsApp revelados; no plano
+  // pago, de buscas do dia. O servidor continua barrando por segurança.
+  const trialExhausted = d.plan === "trial" && d.leadsRemaining <= 0;
+  const paidExhausted = d.plan === "active" && d.searchesRemainingToday <= 0;
+  const searchDisabled = trialExhausted || paidExhausted;
+  const exhaustedHint = trialExhausted
+    ? "Seus 10 leads do teste grátis já foram revelados. Libere o acesso completo com Pix para continuar buscando."
+    : paidExhausted
+      ? `Você atingiu o limite de ${d.searchLimitPerDay} buscas de hoje do plano ${d.planTier === "ultra" ? "Ultra" : "Pro"}. O limite renova amanhã.`
+      : "";
   // Seletores de Estado e Cidade: "" no estado = Brasil todo; cidade nula =
   // todas as cidades (do estado escolhido ou do Brasil todo).
   let selState = "";
@@ -659,7 +704,8 @@ async function screenSearch() {
       <div class="chips" id="search-segments">
         ${d.segments.map((s) => `<button type="button" class="chip-btn ${segmentParam === s.name ? "on" : ""}" data-seg="${esc(s.name)}" aria-pressed="${segmentParam === s.name}">${esc(s.name)}</button>`).join("")}
       </div>
-      <button type="button" class="btn btn-green" id="search-btn" style="margin-top:16px">Buscar 10 contatos</button>
+      <button type="button" class="btn btn-green" id="search-btn" style="margin-top:16px" ${searchDisabled ? "disabled" : ""}>Buscar 10 contatos</button>
+      ${searchDisabled ? `<p class="error" style="margin-top:8px">${esc(exhaustedHint)}</p>` : ""}
       <p class="hint" style="margin-top:8px">A busca revela empresas reais do catálogo que você ainda não encontrou. No teste grátis, o total de leads revelados é 10.</p>
       <p id="search-error" class="error" role="alert" hidden></p>
     </section>
@@ -877,9 +923,15 @@ async function leadsScreen({ onlyDiscovered, title }) {
   // manda os lugares da última busca que encontrou leads
   // (lastSearchPlaces, "Cidade|UF"); os leads desses lugares vêm antes dos
   // outros, e dentro de cada grupo vale a data de descoberta, mais novo
-  // primeiro.
+  // primeiro. O selo "Última busca" é outra coisa: só os leads descobertos
+  // na busca mais recente carregam o selo (mesmo instante de descoberta,
+  // lastSearchAt do servidor). Antes, todo lead da cidade ganhava o selo.
   const lastSearchSet = new Set(data.lastSearchPlaces ?? []);
-  companies.forEach((c) => { c.isLastSearch = lastSearchSet.has(`${c.city}|${c.state}`); });
+  const lastSearchAt = data.lastSearchAt ?? null;
+  companies.forEach((c) => {
+    c.isLastSearchPlace = lastSearchSet.has(`${c.city}|${c.state}`);
+    c.isLastSearch = !!(lastSearchAt && c.discoveredAt && new Date(c.discoveredAt).getTime() === lastSearchAt);
+  });
   if (onlyDiscovered) companies = companies.filter((c) => c.discovered);
   const cities = [...new Map(companies.map((c) => [`${c.city}|${c.state}`, c])).values()];
   const segments = [...new Set(companies.map((c) => c.segment))].sort();
@@ -919,7 +971,7 @@ async function leadsScreen({ onlyDiscovered, title }) {
     if ($("#lead-fav").checked) list = list.filter((c) => c.favorite);
     if ($("#lead-mine").checked) list = list.filter((c) => !c.isReal);
     list = [...list].sort((a, b) => {
-      const pin = Number(b.isLastSearch) - Number(a.isLastSearch);
+      const pin = Number(b.isLastSearchPlace) - Number(a.isLastSearchPlace);
       if (pin !== 0) return pin;
       const byDate = (b.discoveredAt ?? "").localeCompare(a.discoveredAt ?? "");
       if (byDate !== 0) return byDate;
