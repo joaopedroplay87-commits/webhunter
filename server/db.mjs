@@ -789,6 +789,58 @@ async function seedCatalog(impl, catalog) {
 }
 
 // ---------------------------------------------------------------------------
+// Sincronização do catálogo: o seed só INSERE as empresas que faltam e
+// nunca atualiza as que já estão no banco. Quando o arquivo muda o
+// website ou o site_status de uma empresa que já existe (por exemplo, uma
+// empresa reclassificada de "site próprio" para "sem site"), só o seed não
+// basta: o banco continuaria com o valor antigo. O sync compara o arquivo
+// com as linhas do catálogo e atualiza SÓ website e site_status das linhas
+// que divergem — nada é apagado, e leads, contas, telefones e todo o resto
+// nunca são tocados. Idempotente: sem mudança no arquivo, nada muda.
+// A chave é a mesma do seed: place_id quando existe, senão
+// nome+cidade+estado em minúsculas. Só linhas do catálogo
+// (owner_user_id IS NULL). Roda no caminho completo da inicialização,
+// logo depois do seed e antes de gravar o marcador do catálogo.
+// ---------------------------------------------------------------------------
+
+async function syncCatalog(impl, catalog) {
+  if (!catalog) return { updated: 0 };
+  const keyOf = (name, city, state, placeId) =>
+    placeId ? `pid:${placeId}` : `nome:${name.toLowerCase()}|${city.toLowerCase()}|${state.toLowerCase()}`;
+  const want = new Map();
+  for (const c of catalog) {
+    const key = keyOf(c.name, c.city, c.state, c.placeId || null);
+    // Mesma regra do seed: fica a PRIMEIRA ocorrência da chave. Sem isso,
+    // duas filiais com o mesmo nome na mesma cidade e sem place_id (ex.:
+    // as duas Monza Tintas de Cacoal/RO) fariam o sync comparar a linha do
+    // banco — que o seed criou a partir da primeira — com a segunda, e
+    // trocar o website dela pelo da outra filial.
+    if (want.has(key)) continue;
+    const status =
+      c.siteStatus === "site fraco" || c.siteStatus === "site próprio" ? c.siteStatus : "sem site";
+    want.set(key, {
+      website: c.website ?? null,
+      status,
+    });
+  }
+  const rows = await impl.all(
+    "SELECT id, name, city, state, place_id, website, site_status FROM companies WHERE owner_user_id IS NULL",
+  );
+  let updated = 0;
+  for (const r of rows) {
+    const w = want.get(keyOf(r.name, r.city, r.state, r.place_id));
+    if (!w) continue; // empresa que saiu do arquivo: não apaga, não toca
+    if ((r.website ?? null) === w.website && r.site_status === w.status) continue;
+    const result = await impl.run(
+      "UPDATE companies SET website = ?, site_status = ? WHERE id = ?",
+      [w.website, w.status, r.id],
+    );
+    updated += Number(result?.changes ?? 0);
+  }
+  return { updated };
+}
+
+// ---------------------------------------------------------------------------
 // Inicialização preguiçosa: na Vercel não existe "ligar o servidor"; o banco
 // é preparado na primeira requisição e reaproveitado enquanto a função
 // estiver quente. Se a preparação falhar (rede, endereço errado), a próxima
@@ -797,7 +849,7 @@ async function seedCatalog(impl, catalog) {
 
 let impl = null;
 let initPromise = null;
-let initInfo = { backend: usingPostgres ? "postgres" : "sqlite", catalogTotal: 0, catalogInserted: 0, catalogDeduped: 0 };
+let initInfo = { backend: usingPostgres ? "postgres" : "sqlite", catalogTotal: 0, catalogInserted: 0, catalogDeduped: 0, catalogSynced: 0 };
 
 async function init() {
   const d = usingPostgres ? await makePgImpl() : await makeSqliteImpl();
@@ -821,7 +873,7 @@ async function init() {
     );
     if (marker?.marker === hash) {
       impl = d;
-      initInfo = { backend: d.backend, catalogTotal: Number(marker.total ?? 0), catalogInserted: 0, catalogDeduped: 0 };
+      initInfo = { backend: d.backend, catalogTotal: Number(marker.total ?? 0), catalogInserted: 0, catalogDeduped: 0, catalogSynced: 0 };
       return d;
     }
     // Caminho completo. Ordem importa: primeiro remove as duplicatas que
@@ -830,6 +882,7 @@ async function init() {
     const deduped = await dedupeCatalog(d);
     const indexesOk = await ensureCatalogIndexes(d);
     const seeded = await seedCatalog(d, catalog);
+    const synced = await syncCatalog(d, catalog);
     if (indexesOk) {
       await d.run(
         "INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
@@ -837,7 +890,7 @@ async function init() {
       );
     }
     impl = d;
-    initInfo = { backend: d.backend, catalogTotal: seeded.total, catalogInserted: seeded.inserted, catalogDeduped: deduped.removed };
+    initInfo = { backend: d.backend, catalogTotal: seeded.total, catalogInserted: seeded.inserted, catalogDeduped: deduped.removed, catalogSynced: synced.updated };
     return d;
   }
   const deduped = await dedupeCatalog(d);
