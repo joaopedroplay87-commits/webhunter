@@ -575,21 +575,20 @@ async function screenHome() {
     ${paymentCard}
     <section class="card">
       <h2 class="font-display">Seus resultados</h2>
-      <div class="grid2">
-        <div><div class="stat-num">${d.discoveredCount}</div><div class="stat-label">leads encontrados por você</div></div>
-        <div><div class="stat-num">${d.newLeads7d}</div><div class="stat-label">novos leads nos últimos 7 dias</div></div>
-        <div><div class="stat-num">${d.sentTotal}</div><div class="stat-label">mensagens enviadas</div></div>
-        <div><div class="stat-num">${d.sentToday}</div><div class="stat-label">mensagens hoje</div></div>
+      <div class="stat-cards">
+        <div class="stat-card"><div class="stat-label">${IC.users} Total de leads</div><div class="stat-num">${d.discoveredCount}</div></div>
+        <div class="stat-card"><div class="stat-label">${IC.users} Novos leads</div><div class="stat-num">${d.newLeads7d >= 200 ? "200+" : d.newLeads7d}</div><div class="stat-sub">últimos 7 dias</div></div>
+        <div class="stat-card"><div class="stat-label">${IC.mail} Mensagens enviadas</div><div class="stat-num">${d.sentTotal}</div><div class="stat-sub">${d.sentToday} hoje · limite ${d.plan === "active" ? 200 : 10}</div></div>
       </div>
       <p class="small muted" style="margin-bottom:0">Nenhuma mensagem saindo agora. Os envios são manuais, pelo seu WhatsApp.</p>
     </section>
     <section class="card">
       <h2 class="font-display">Desempenho dos envios</h2>
-      <div class="grid2">
-        <div><div class="stat-num">${d.sentTotal}</div><div class="stat-label">enviadas</div></div>
-        <div><div class="stat-num">${d.responded}</div><div class="stat-label">responderam ou avançaram</div></div>
-        <div><div class="stat-num">${d.interested}</div><div class="stat-label">interessados</div></div>
-        <div><div class="stat-num">${d.closed}</div><div class="stat-label">fechados</div></div>
+      <div class="stat-cards stat-cards-4">
+        <div class="stat-card"><div class="stat-label">${IC.mail} Enviadas</div><div class="stat-num">${d.sentTotal}</div></div>
+        <div class="stat-card"><div class="stat-label">${IC.chat} Responderam ou avançaram</div><div class="stat-num">${d.responded}</div></div>
+        <div class="stat-card"><div class="stat-label">${IC.users} Interessados</div><div class="stat-num">${d.interested}</div></div>
+        <div class="stat-card"><div class="stat-label">${IC.check} Fechados</div><div class="stat-num">${d.closed}</div></div>
       </div>
     </section>`;
   const pixBtn = $("#home-pix");

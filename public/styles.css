@@ -155,6 +155,20 @@ label { font-weight: 600; font-size: 14px; }
 .grid2 .card + .card { margin-top: 0; }
 .stat-num { font-family: "Archivo", system-ui, sans-serif; font-size: 28px; font-weight: 900; }
 .stat-label { color: var(--dim); font-size: 14px; }
+/* cartões de estatísticas do Início: rótulo com ícone em cima, número grande embaixo (igual ao app de referência) */
+.stat-cards { display: grid; grid-template-columns: 1fr; gap: 12px; }
+@media (min-width: 700px) {
+  .stat-cards { grid-template-columns: 1fr 1fr 1fr; }
+  .stat-cards-4 { grid-template-columns: 1fr 1fr; }
+}
+@media (min-width: 980px) {
+  .stat-cards-4 { grid-template-columns: 1fr 1fr 1fr 1fr; }
+}
+.stat-card { background: rgba(128,160,190,.12); border: 1px solid var(--border); border-radius: 14px; padding: 14px 16px; }
+.stat-card .stat-label { display: flex; align-items: center; gap: 6px; }
+.stat-card .stat-label svg { width: 16px; height: 16px; flex: 0 0 16px; }
+.stat-card .stat-num { font-size: 34px; margin-top: 6px; }
+.stat-sub { color: var(--dim); font-size: 13px; margin-top: 2px; }
 .chip {
   display: inline-block; border-radius: 999px; padding: 2px 10px; font-size: 12px; font-weight: 700;
   background: var(--bg); border: 1px solid var(--border);
