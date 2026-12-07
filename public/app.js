@@ -576,7 +576,7 @@ async function screenHome() {
     <section class="card">
       <h2 class="font-display">Seus resultados</h2>
       <div class="stat-cards">
-        <div class="stat-card"><div class="stat-label">${IC.users} Total de leads</div><div class="stat-num">${d.discoveredCount}</div></div>
+        <div class="stat-card"><div class="stat-label">${IC.users} Total de leads</div><div class="stat-num">${d.discoveredCount}</div><div class="stat-sub">encontrados por você</div></div>
         <div class="stat-card"><div class="stat-label">${IC.users} Novos leads</div><div class="stat-num">${d.newLeads7d >= 200 ? "200+" : d.newLeads7d}</div><div class="stat-sub">últimos 7 dias</div></div>
         <div class="stat-card"><div class="stat-label">${IC.mail} Mensagens enviadas</div><div class="stat-num">${d.sentTotal}</div><div class="stat-sub">${d.sentToday} hoje · limite ${d.plan === "active" ? 200 : 10}</div></div>
       </div>
@@ -586,7 +586,7 @@ async function screenHome() {
       <h2 class="font-display">Desempenho dos envios</h2>
       <div class="stat-cards stat-cards-4">
         <div class="stat-card"><div class="stat-label">${IC.mail} Enviadas</div><div class="stat-num">${d.sentTotal}</div></div>
-        <div class="stat-card"><div class="stat-label">${IC.chat} Responderam ou avançaram</div><div class="stat-num">${d.responded}</div></div>
+        <div class="stat-card"><div class="stat-label">${IC.chat} Responderam</div><div class="stat-num">${d.responded}</div></div>
         <div class="stat-card"><div class="stat-label">${IC.users} Interessados</div><div class="stat-num">${d.interested}</div></div>
         <div class="stat-card"><div class="stat-label">${IC.check} Fechados</div><div class="stat-num">${d.closed}</div></div>
       </div>
