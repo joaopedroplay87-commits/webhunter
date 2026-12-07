@@ -167,6 +167,7 @@ CREATE TABLE IF NOT EXISTS payment_requests (
   material INTEGER NOT NULL DEFAULT 0,
   total_cents INTEGER NOT NULL,
   status TEXT NOT NULL DEFAULT 'pendente',
+  source TEXT NOT NULL DEFAULT '',
   decided_at INTEGER,
   decided_by INTEGER REFERENCES users(id),
   created_at INTEGER NOT NULL
@@ -199,6 +200,66 @@ CREATE TABLE IF NOT EXISTS mp_withdrawals (
   detail TEXT NOT NULL DEFAULT '',
   external_reference TEXT NOT NULL DEFAULT '',
   created_at INTEGER NOT NULL
+);
+-- Kiwify (pagamento atual do WebHunter; o Mercado Pago acima fica guardado
+-- como alternativa, desativado na tela de pagamento). Os links de checkout e
+-- o segredo do webhook são preenchidos pelo administrador na aba Saldo.
+CREATE TABLE IF NOT EXISTS kiwify_settings (
+  id INTEGER PRIMARY KEY,
+  webhook_token TEXT NOT NULL DEFAULT '',
+  checkout_pro TEXT NOT NULL DEFAULT '',
+  checkout_pro_kit TEXT NOT NULL DEFAULT '',
+  checkout_ultra TEXT NOT NULL DEFAULT '',
+  checkout_ultra_kit TEXT NOT NULL DEFAULT '',
+  product_pro TEXT NOT NULL DEFAULT '',
+  product_pro_kit TEXT NOT NULL DEFAULT '',
+  product_ultra TEXT NOT NULL DEFAULT '',
+  product_ultra_kit TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS kiwify_orders (
+  order_id TEXT NOT NULL,
+  event_type TEXT NOT NULL,
+  user_id INTEGER REFERENCES users(id),
+  payment_request_id INTEGER REFERENCES payment_requests(id),
+  tier TEXT NOT NULL DEFAULT '',
+  material INTEGER NOT NULL DEFAULT 0,
+  total_cents INTEGER NOT NULL DEFAULT 0,
+  status TEXT NOT NULL DEFAULT 'recebido',
+  payload TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (order_id, event_type)
+);
+-- Cakto (pagamento atual do WebHunter; a Kiwify acima e o Mercado Pago
+-- ficam guardados como alternativas desativadas). Mesmo desenho das tabelas
+-- da Kiwify, com duas colunas a mais: ref_id (o refId curto do pedido, que
+-- o order bump usa em parent_order para apontar o pedido principal) e
+-- parent_order (o refId do pedido principal, só no pedido do kit).
+CREATE TABLE IF NOT EXISTS cakto_settings (
+  id INTEGER PRIMARY KEY,
+  webhook_secret TEXT NOT NULL DEFAULT '',
+  checkout_pro TEXT NOT NULL DEFAULT '',
+  checkout_pro_kit TEXT NOT NULL DEFAULT '',
+  checkout_ultra TEXT NOT NULL DEFAULT '',
+  checkout_ultra_kit TEXT NOT NULL DEFAULT '',
+  product_pro TEXT NOT NULL DEFAULT '',
+  product_pro_kit TEXT NOT NULL DEFAULT '',
+  product_ultra TEXT NOT NULL DEFAULT '',
+  product_ultra_kit TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS cakto_orders (
+  order_id TEXT NOT NULL,
+  event_type TEXT NOT NULL,
+  ref_id TEXT NOT NULL DEFAULT '',
+  parent_order TEXT NOT NULL DEFAULT '',
+  user_id INTEGER REFERENCES users(id),
+  payment_request_id INTEGER REFERENCES payment_requests(id),
+  tier TEXT NOT NULL DEFAULT '',
+  material INTEGER NOT NULL DEFAULT 0,
+  total_cents INTEGER NOT NULL DEFAULT 0,
+  status TEXT NOT NULL DEFAULT 'recebido',
+  payload TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (order_id, event_type)
 );
 `;
 
@@ -333,6 +394,7 @@ CREATE TABLE IF NOT EXISTS payment_requests (
   material INTEGER NOT NULL DEFAULT 0,
   total_cents INTEGER NOT NULL,
   status TEXT NOT NULL DEFAULT 'pendente',
+  source TEXT NOT NULL DEFAULT '',
   decided_at BIGINT,
   decided_by BIGINT REFERENCES users(id),
   created_at BIGINT NOT NULL
@@ -373,6 +435,58 @@ CREATE TABLE IF NOT EXISTS search_log (
   user_id BIGINT NOT NULL REFERENCES users(id),
   found_count INTEGER NOT NULL DEFAULT 0,
   created_at BIGINT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS kiwify_settings (
+  id BIGINT PRIMARY KEY,
+  webhook_token TEXT NOT NULL DEFAULT '',
+  checkout_pro TEXT NOT NULL DEFAULT '',
+  checkout_pro_kit TEXT NOT NULL DEFAULT '',
+  checkout_ultra TEXT NOT NULL DEFAULT '',
+  checkout_ultra_kit TEXT NOT NULL DEFAULT '',
+  product_pro TEXT NOT NULL DEFAULT '',
+  product_pro_kit TEXT NOT NULL DEFAULT '',
+  product_ultra TEXT NOT NULL DEFAULT '',
+  product_ultra_kit TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS kiwify_orders (
+  order_id TEXT NOT NULL,
+  event_type TEXT NOT NULL,
+  user_id BIGINT REFERENCES users(id),
+  payment_request_id BIGINT REFERENCES payment_requests(id),
+  tier TEXT NOT NULL DEFAULT '',
+  material INTEGER NOT NULL DEFAULT 0,
+  total_cents INTEGER NOT NULL DEFAULT 0,
+  status TEXT NOT NULL DEFAULT 'recebido',
+  payload TEXT NOT NULL DEFAULT '',
+  created_at BIGINT NOT NULL,
+  PRIMARY KEY (order_id, event_type)
+);
+CREATE TABLE IF NOT EXISTS cakto_settings (
+  id BIGINT PRIMARY KEY,
+  webhook_secret TEXT NOT NULL DEFAULT '',
+  checkout_pro TEXT NOT NULL DEFAULT '',
+  checkout_pro_kit TEXT NOT NULL DEFAULT '',
+  checkout_ultra TEXT NOT NULL DEFAULT '',
+  checkout_ultra_kit TEXT NOT NULL DEFAULT '',
+  product_pro TEXT NOT NULL DEFAULT '',
+  product_pro_kit TEXT NOT NULL DEFAULT '',
+  product_ultra TEXT NOT NULL DEFAULT '',
+  product_ultra_kit TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS cakto_orders (
+  order_id TEXT NOT NULL,
+  event_type TEXT NOT NULL,
+  ref_id TEXT NOT NULL DEFAULT '',
+  parent_order TEXT NOT NULL DEFAULT '',
+  user_id BIGINT REFERENCES users(id),
+  payment_request_id BIGINT REFERENCES payment_requests(id),
+  tier TEXT NOT NULL DEFAULT '',
+  material INTEGER NOT NULL DEFAULT 0,
+  total_cents INTEGER NOT NULL DEFAULT 0,
+  status TEXT NOT NULL DEFAULT 'recebido',
+  payload TEXT NOT NULL DEFAULT '',
+  created_at BIGINT NOT NULL,
+  PRIMARY KEY (order_id, event_type)
 );
 `;
 

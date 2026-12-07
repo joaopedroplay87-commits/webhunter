@@ -282,6 +282,7 @@ function mergePayment(p, u) {
     material: p.material === 1,
     totalCents: p.total_cents,
     status: p.status,
+    source: p.source ?? "",
     createdAt: new Date(p.created_at).toISOString(),
     decidedAt: p.decided_at ? new Date(p.decided_at).toISOString() : null,
   };
@@ -1542,6 +1543,7 @@ route("POST", "/api/mp/pix", async (req, res, body) => {
 
 route("POST", "/api/mp/pix/:id/check", async (req, res, _body, _query, params) => {
   const { user } = await requireUser(req);
+  await ensurePaymentRequestsSourceColumn();
   const payment = await get("SELECT * FROM mp_payments WHERE id = ?", [Number(params.id)]);
   if (!payment || payment.user_id !== user.id) {
     throw httpError(404, "Cobrança não encontrada nesta conta.");
@@ -1580,7 +1582,7 @@ route("POST", "/api/mp/pix/:id/check", async (req, res, _body, _query, params) =
     // para a receita e a aba Pagamentos contarem também o que veio do
     // Mercado Pago.
     await run(
-      "INSERT INTO payment_requests (user_id, payer_name, payer_phone, tier, material, total_cents, status, decided_at, decided_by, created_at) VALUES (?, ?, ?, ?, ?, ?, 'confirmado', ?, NULL, ?)",
+      "INSERT INTO payment_requests (user_id, payer_name, payer_phone, tier, material, total_cents, status, source, decided_at, decided_by, created_at) VALUES (?, ?, ?, ?, ?, ?, 'confirmado', 'mercado-pago', ?, NULL, ?)",
       [user.id, payment.payer_name, payment.payer_phone, payment.tier, payment.material, payment.total_cents, now, now],
     );
     return sendJson(res, 200, { status: "aprovado", planActive: true });
@@ -1594,6 +1596,815 @@ route("POST", "/api/mp/pix/:id/check", async (req, res, _body, _query, params) =
     return sendJson(res, 200, { status: "expirado", planActive: false });
   }
   sendJson(res, 200, { status: "pendente", planActive: planInfoOf(user).active });
+});
+
+// ---------- Kiwify (alternativa desativada) ----------
+//
+// A Kiwify foi o pagamento do WebHunter até 2026-12-06; o pagamento atual
+// é a Cakto (seção abaixo). O código da Kiwify continua inteiro e dormente:
+// o cliente pagava no checkout da Kiwify (o Pix era recebido no nome da
+// Kiwify, não no nome pessoal do dono) e a Kiwify avisava este servidor
+// por webhook quando o pedido era aprovado. O Mercado Pago continua no
+// código como alternativa desativada (rotas /api/mp/* e a parte dele na
+// aba Saldo), sem aparecer na tela de pagamento. Para voltar atrás, basta
+// trocar a tela de pagamento de volta — nada da Kiwify foi apagado.
+//
+// Configuração (tabela kiwify_settings, preenchida pelo administrador na aba
+// Saldo; passo a passo em KIWIFY-SETUP.md): 4 links de checkout (Pro, Pro +
+// kit, Ultra, Ultra + kit), os 4 ids de produto correspondentes (para
+// identificar o plano no webhook) e o segredo (token) do webhook. Sem eles,
+// o checkout devolve erro e o webhook recusa tudo.
+//
+// Segurança do webhook (documentação oficial da Kiwify,
+// docs.kiwify.com.br — "Receber e validar webhooks"): a Kiwify acrescenta à
+// URL o parâmetro `signature`, um HMAC-SHA1 em hexadecimal calculado sobre o
+// corpo da requisição exatamente como chegou, com o token do webhook como
+// chave. Nunca calcular sobre o JSON depois de parse + serializar de novo.
+
+async function loadKiwifySettings() {
+  const row = await get("SELECT * FROM kiwify_settings WHERE id = 1");
+  return {
+    webhookToken: row?.webhook_token ?? "",
+    checkoutPro: row?.checkout_pro ?? "",
+    checkoutProKit: row?.checkout_pro_kit ?? "",
+    checkoutUltra: row?.checkout_ultra ?? "",
+    checkoutUltraKit: row?.checkout_ultra_kit ?? "",
+    productPro: row?.product_pro ?? "",
+    productProKit: row?.product_pro_kit ?? "",
+    productUltra: row?.product_ultra ?? "",
+    productUltraKit: row?.product_ultra_kit ?? "",
+  };
+}
+
+async function saveKiwifySettings(s) {
+  const params = [
+    s.webhookToken, s.checkoutPro, s.checkoutProKit, s.checkoutUltra, s.checkoutUltraKit,
+    s.productPro, s.productProKit, s.productUltra, s.productUltraKit,
+  ];
+  const existing = await get("SELECT id FROM kiwify_settings WHERE id = 1");
+  if (existing) {
+    await run(
+      "UPDATE kiwify_settings SET webhook_token = ?, checkout_pro = ?, checkout_pro_kit = ?, checkout_ultra = ?, checkout_ultra_kit = ?, product_pro = ?, product_pro_kit = ?, product_ultra = ?, product_ultra_kit = ? WHERE id = 1",
+      params,
+    );
+  } else {
+    await run(
+      "INSERT INTO kiwify_settings (id, webhook_token, checkout_pro, checkout_pro_kit, checkout_ultra, checkout_ultra_kit, product_pro, product_pro_kit, product_ultra, product_ultra_kit) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      params,
+    );
+  }
+}
+
+// Migração leve para bancos já existentes: coluna source em
+// payment_requests (de onde veio a venda: kiwify, mercado-pago ou manual).
+async function ensurePaymentRequestsSourceColumn() {
+  if (usingPostgres) {
+    await run("ALTER TABLE payment_requests ADD COLUMN IF NOT EXISTS source TEXT NOT NULL DEFAULT ''");
+  } else {
+    const cols = await all("PRAGMA table_info(payment_requests)");
+    if (!cols.some((c) => c.name === "source")) {
+      await run("ALTER TABLE payment_requests ADD COLUMN source TEXT NOT NULL DEFAULT ''");
+    }
+  }
+}
+
+// Link de checkout da Kiwify para o plano escolhido, com os dados da conta
+// pré-preenchidos (parâmetros documentados: email, name) e o id do usuário
+// em s1, que volta no webhook (TrackingParameters) para amarrar o pedido à
+// conta mesmo se o comprador trocar o e-mail no checkout.
+route("GET", "/api/kiwify/checkout", async (req, res, _body, query) => {
+  const { user } = await requireUser(req);
+  if (planInfoOf(user).active) {
+    throw httpError(400, "Seu plano já está ativo e dentro da validade. Se quiser renovar, fale com o suporte.");
+  }
+  const tier = query.get("tier") === "ultra" ? "ultra" : "pro";
+  const material = query.get("material") === "1";
+  const settings = await loadKiwifySettings();
+  // Link do plano com kit: se o administrador cadastrou um produto separado
+  // (Pro + kit / Ultra + kit), usa ele; se não, usa o link do plano e o kit
+  // entra como order bump dentro do checkout da Kiwify.
+  const baseLink = tier === "ultra" ? settings.checkoutUltra : settings.checkoutPro;
+  const kitLink = tier === "ultra" ? settings.checkoutUltraKit : settings.checkoutProKit;
+  let base = baseLink;
+  let kitViaOrderBump = false;
+  if (material && kitLink) base = kitLink;
+  else if (material && !kitLink) kitViaOrderBump = true;
+  if (!base) {
+    throw httpError(400, "O pagamento pela Kiwify ainda não está configurado. Fale com o suporte.");
+  }
+  let url;
+  try {
+    url = new URL(base);
+  } catch {
+    throw httpError(400, "O link de checkout da Kiwify está inválido. Fale com o suporte.");
+  }
+  url.searchParams.set("email", user.email);
+  url.searchParams.set("name", user.name);
+  url.searchParams.set("s1", String(user.id));
+  sendJson(res, 200, {
+    url: url.toString(),
+    tier,
+    material,
+    kitViaOrderBump,
+    totalCents: PLAN_TOTAL_CENTS[tier] + (material ? MATERIAL_CENTS : 0),
+  });
+});
+
+// Extrai um campo de texto do payload procurando em vários lugares: a Kiwify
+// não publica o schema completo do payload, então o mesmo dado pode vir em
+// Customer, customer ou no nível raiz.
+function kiwifyField(body, ...paths) {
+  for (const path of paths) {
+    let cur = body;
+    let ok = true;
+    for (const key of path.split(".")) {
+      if (cur && typeof cur === "object" && key in cur) cur = cur[key];
+      else { ok = false; break; }
+    }
+    if (ok && typeof cur === "string" && cur.trim()) return cur.trim();
+  }
+  return "";
+}
+
+// Identifica o plano do pedido: primeiro pelo id do produto configurado;
+// sem ele, pelo nome do produto (ex.: "WebHunter Ultra", "WebHunter Pro +
+// kit"); por último, pelo valor total do pedido (quando o kit entrou como
+// order bump, o payload pode não trazer o produto do kit separado). Devolve
+// null quando não dá para identificar com segurança.
+function kiwifyNumber(body, ...paths) {
+  for (const path of paths) {
+    let cur = body;
+    let ok = true;
+    for (const key of path.split(".")) {
+      if (cur && typeof cur === "object" && key in cur) cur = cur[key];
+      else { ok = false; break; }
+    }
+    if (ok && typeof cur === "number" && Number.isFinite(cur)) return cur;
+  }
+  return null;
+}
+
+function kiwifyPlanOf(body, settings) {
+  const productId = kiwifyField(body, "Product.id", "product.id", "product_id");
+  const byId = {};
+  if (settings.productPro) byId[settings.productPro] = { tier: "pro", material: false };
+  if (settings.productProKit) byId[settings.productProKit] = { tier: "pro", material: true };
+  if (settings.productUltra) byId[settings.productUltra] = { tier: "ultra", material: false };
+  if (settings.productUltraKit) byId[settings.productUltraKit] = { tier: "ultra", material: true };
+  if (productId && byId[productId]) return byId[productId];
+  const productName = kiwifyField(body, "Product.name", "product.name", "product_name");
+  if (productName) {
+    const lower = productName.toLowerCase();
+    const tier = /ultra/.test(lower) ? "ultra" : /\bpro\b/.test(lower) ? "pro" : null;
+    if (tier) return { tier, material: /kit|material|como vender/i.test(productName) };
+  }
+  const amount = kiwifyNumber(body, "amount", "total_amount", "order_amount", "total", "price", "value", "Product.price", "product.price", "Product.amount", "product.amount");
+  if (amount !== null) {
+    const cents = amount >= 100 ? Math.round(amount) : Math.round(amount * 100);
+    const byAmount = {
+      1990: { tier: "pro", material: false },
+      2990: { tier: "pro", material: true },
+      3490: { tier: "ultra", material: false },
+      4490: { tier: "ultra", material: true },
+    };
+    if (byAmount[cents]) return byAmount[cents];
+  }
+  return null;
+}
+
+async function processKiwifyEvent(body, orderId, eventType, orderStatus, settings, now) {
+  if (eventType === "order_approved" && orderStatus === "paid") {
+    const plan = kiwifyPlanOf(body, settings);
+    if (!plan) return "sem-produto";
+    // Acha a conta: primeiro pelo s1 (id do usuário, enviado no link do
+    // checkout), depois pelo e-mail do comprador no webhook.
+    const s1 = Number(kiwifyField(body, "TrackingParameters.s1", "trackingParameters.s1", "s1"));
+    let user = null;
+    if (Number.isInteger(s1) && s1 > 0) user = await get("SELECT * FROM users WHERE id = ?", [s1]);
+    if (!user) {
+      const email = kiwifyField(body, "Customer.email", "customer.email", "Customer.Email", "customer.Email", "buyer_email", "email").toLowerCase();
+      if (email) user = await get("SELECT * FROM users WHERE lower(email) = ?", [email]);
+    }
+    if (!user) return "sem-conta";
+    // Já aplicado numa tentativa anterior (reenvio depois de uma queda no
+    // meio do caminho): não libera nem registra de novo.
+    const prior = await get("SELECT * FROM kiwify_orders WHERE order_id = ? AND event_type = 'order_approved'", [orderId]);
+    if (prior?.payment_request_id) return "processado";
+    const totalCents = PLAN_TOTAL_CENTS[plan.tier] + (plan.material ? MATERIAL_CENTS : 0);
+    const recent = await get(
+      "SELECT * FROM payment_requests WHERE user_id = ? AND tier = ? AND material = ? AND total_cents = ? AND status = 'confirmado' AND source = 'kiwify' AND created_at >= ? ORDER BY id DESC",
+      [user.id, plan.tier, plan.material ? 1 : 0, totalCents, now - 30 * 60 * 1000],
+    );
+    let paymentRequestId = recent?.id ?? null;
+    if (!recent) {
+      const payerName = kiwifyField(body, "Customer.name", "customer.name", "Customer.Name", "buyer_name") || user.name;
+      const payerPhone = kiwifyField(body, "Customer.phone", "customer.phone", "Customer.mobile", "customer.mobile", "buyer_phone");
+      await activatePlanForUser(user.id, plan.tier, plan.material);
+      const info = await run(
+        "INSERT INTO payment_requests (user_id, payer_name, payer_phone, tier, material, total_cents, status, source, decided_at, decided_by, created_at) VALUES (?, ?, ?, ?, ?, ?, 'confirmado', 'kiwify', ?, NULL, ?)",
+        [user.id, payerName, payerPhone, plan.tier, plan.material ? 1 : 0, totalCents, now, now],
+        { returningId: true },
+      );
+      paymentRequestId = Number(info.lastInsertRowid) || null;
+    }
+    await run(
+      "UPDATE kiwify_orders SET user_id = ?, payment_request_id = ?, tier = ?, material = ?, total_cents = ? WHERE order_id = ? AND event_type = ?",
+      [user.id, paymentRequestId, plan.tier, plan.material ? 1 : 0, totalCents, orderId, eventType],
+    );
+    return "processado";
+  }
+  if (eventType === "order_refunded" || eventType === "chargeback") {
+    // Reembolso (o comprador tem 7 dias) ou chargeback: revoga o plano que
+    // este pedido tinha liberado e tira a venda da receita confirmada.
+    const approved = await get("SELECT * FROM kiwify_orders WHERE order_id = ? AND event_type = 'order_approved'", [orderId]);
+    if (!approved || !approved.user_id) return "sem-pedido";
+    await run(
+      "UPDATE users SET plan = 'trial', plan_tier = NULL, plan_material = 0, plan_activated_at = NULL, plan_expires_at = NULL WHERE id = ?",
+      [approved.user_id],
+    );
+    if (approved.payment_request_id) {
+      await run("UPDATE payment_requests SET status = 'reembolsado' WHERE id = ?", [approved.payment_request_id]);
+    }
+    await run(
+      "UPDATE kiwify_orders SET user_id = ?, tier = ?, material = ?, total_cents = ? WHERE order_id = ? AND event_type = ?",
+      [approved.user_id, approved.tier, approved.material, approved.total_cents, orderId, eventType],
+    );
+    return "processado";
+  }
+  return "ignorado";
+}
+
+route("POST", "/api/kiwify/webhook", async (req, res, body, query) => {
+  await ensurePaymentRequestsSourceColumn();
+  const settings = await loadKiwifySettings();
+  const token = settings.webhookToken || "";
+  const signature = String(query.get("signature") ?? "");
+  const rawBody = typeof req.rawBody === "string" ? req.rawBody : "";
+  // Sem segredo configurado, ou sem o corpo cru (a assinatura é calculada
+  // sobre ele), não dá para validar: recusa. Falha fechada.
+  if (!token || !rawBody) {
+    return sendJson(res, 401, { error: "Webhook da Kiwify sem validação." });
+  }
+  const expected = createHmac("sha1", token).update(rawBody, "utf8").digest("hex");
+  const a = Buffer.from(signature);
+  const b = Buffer.from(expected);
+  if (a.length !== b.length || !timingSafeEqual(a, b)) {
+    return sendJson(res, 401, { error: "Assinatura do webhook inválida." });
+  }
+  const orderId = typeof body.order_id === "string" ? body.order_id : "";
+  const eventType = typeof body.webhook_event_type === "string" ? body.webhook_event_type : "";
+  const orderStatus = typeof body.order_status === "string" ? body.order_status : "";
+  if (!orderId || !eventType) {
+    return sendJson(res, 200, { ok: true, ignored: true });
+  }
+  const now = Date.now();
+  const inserted = await run(
+    "INSERT INTO kiwify_orders (order_id, event_type, status, payload, created_at) VALUES (?, ?, 'recebido', ?, ?) ON CONFLICT (order_id, event_type) DO NOTHING",
+    [orderId, eventType, JSON.stringify(body).slice(0, 20000), now],
+  );
+  if (inserted.changes === 0) {
+    // Reenvio da Kiwify: o evento já foi registrado. Se ainda estava só
+    // "recebido" (a primeira tentativa caiu no meio), processa agora; se já
+    // foi processado, não faz nada de novo.
+    const existing = await get("SELECT * FROM kiwify_orders WHERE order_id = ? AND event_type = ?", [orderId, eventType]);
+    if (!existing || existing.status !== "recebido") {
+      return sendJson(res, 200, { ok: true, duplicate: true });
+    }
+  }
+  try {
+    const outcome = await processKiwifyEvent(body, orderId, eventType, orderStatus, settings, now);
+    await run("UPDATE kiwify_orders SET status = ? WHERE order_id = ? AND event_type = ?", [outcome, orderId, eventType]);
+  } catch (e) {
+    // Erro ao processar: o pedido fica "recebido" e a resposta é 500, para a
+    // Kiwify reenviar o evento depois.
+    console.error("Kiwify webhook: falha ao processar", orderId, eventType, e);
+    throw e;
+  }
+  return sendJson(res, 200, { ok: true });
+});
+
+route("GET", "/api/admin/kiwify", async (req, res) => {
+  await requireAdmin(req);
+  await ensurePaymentRequestsSourceColumn();
+  const settings = await loadKiwifySettings();
+  const orders = await all("SELECT * FROM kiwify_orders ORDER BY created_at DESC LIMIT 50");
+  sendJson(res, 200, {
+    webhookUrl: PUBLIC_URL ? `${PUBLIC_URL}/api/kiwify/webhook` : "",
+    configured: Boolean(settings.webhookToken && settings.checkoutPro && settings.checkoutUltra),
+    tokenHint: settings.webhookToken ? `••••${settings.webhookToken.slice(-4)}` : "",
+    checkoutPro: settings.checkoutPro,
+    checkoutProKit: settings.checkoutProKit,
+    checkoutUltra: settings.checkoutUltra,
+    checkoutUltraKit: settings.checkoutUltraKit,
+    productPro: settings.productPro,
+    productProKit: settings.productProKit,
+    productUltra: settings.productUltra,
+    productUltraKit: settings.productUltraKit,
+    orders: orders.map((o) => ({
+      orderId: o.order_id,
+      eventType: o.event_type,
+      userId: o.user_id,
+      tier: o.tier,
+      material: o.material === 1,
+      totalCents: o.total_cents,
+      status: o.status,
+      createdAt: new Date(o.created_at).toISOString(),
+    })),
+  });
+});
+
+route("POST", "/api/admin/kiwify/settings", async (req, res, body) => {
+  const { user: admin } = await requireAdmin(req);
+  const password = String(body.password ?? "");
+  if (!verifyPassword(password, admin.password_hash)) {
+    throw httpError(400, "Senha incorreta. A Kiwify não foi alterada.");
+  }
+  const clean = (v) => String(v ?? "").trim().slice(0, 500);
+  const next = {
+    webhookToken: clean(body.webhookToken),
+    checkoutPro: clean(body.checkoutPro),
+    checkoutProKit: clean(body.checkoutProKit),
+    checkoutUltra: clean(body.checkoutUltra),
+    checkoutUltraKit: clean(body.checkoutUltraKit),
+    productPro: clean(body.productPro),
+    productProKit: clean(body.productProKit),
+    productUltra: clean(body.productUltra),
+    productUltraKit: clean(body.productUltraKit),
+  };
+  for (const key of ["checkoutPro", "checkoutProKit", "checkoutUltra", "checkoutUltraKit"]) {
+    if (next[key] && !next[key].startsWith("https://pay.kiwify.com.br/")) {
+      throw httpError(400, "Os links de checkout precisam começar com https://pay.kiwify.com.br/");
+    }
+  }
+  await saveKiwifySettings(next);
+  sendJson(res, 200, { ok: true });
+});
+
+// ---------- Cakto (pagamento atual) ----------
+//
+// O pagamento do WebHunter é feito no checkout da Cakto: o cliente paga lá
+// (o Pix é recebido no nome da Cakto, não no nome pessoal do dono) e a
+// Cakto avisa este servidor por webhook quando o pedido é aprovado. A
+// Kiwify acima e o Mercado Pago continuam no código como alternativas
+// desativadas, sem aparecer na tela de pagamento.
+//
+// Configuração (tabela cakto_settings, preenchida pelo administrador na aba
+// Saldo; passo a passo em CAKTO-SETUP.md): 4 links de checkout (Pro, Pro +
+// kit, Ultra, Ultra + kit), os 4 ids de produto correspondentes (para
+// identificar o plano no webhook) e o segredo do webhook. Sem eles, o
+// checkout devolve erro e o webhook recusa tudo. O kit também pode entrar
+// como order bump dentro do checkout (o caminho recomendado: só Pro, Ultra
+// e o kit como bump); nesse caso os links "Pro + kit" e "Ultra + kit"
+// ficam vazios e o kit chega no webhook como um pedido próprio.
+//
+// Segurança do webhook (documentação oficial da Cakto,
+// docs.cakto.com.br — "Webhooks" / "Validando a origem"): a Cakto envia os
+// headers X-Cakto-Timestamp (Unix, segundos) e X-Cakto-Signature com
+// `v1=<hmac-sha256>`, calculado sobre `{timestamp}.{corpo cru byte a
+// byte}` com o segredo do webhook como chave. Nunca calcular sobre o JSON
+// depois de parse + serializar de novo. A tolerância do exemplo oficial é
+// de 5 minutos. O corpo sempre tem 3 campos: secret, event e data. No
+// Webhook V2 (só pelo painel), data é um array com todos os pedidos da
+// cobrança (principal + bump); no V1 é um único pedido.
+
+async function loadCaktoSettings() {
+  const row = await get("SELECT * FROM cakto_settings WHERE id = 1");
+  return {
+    webhookSecret: row?.webhook_secret ?? "",
+    checkoutPro: row?.checkout_pro ?? "",
+    checkoutProKit: row?.checkout_pro_kit ?? "",
+    checkoutUltra: row?.checkout_ultra ?? "",
+    checkoutUltraKit: row?.checkout_ultra_kit ?? "",
+    productPro: row?.product_pro ?? "",
+    productProKit: row?.product_pro_kit ?? "",
+    productUltra: row?.product_ultra ?? "",
+    productUltraKit: row?.product_ultra_kit ?? "",
+  };
+}
+
+async function saveCaktoSettings(s) {
+  const params = [
+    s.webhookSecret, s.checkoutPro, s.checkoutProKit, s.checkoutUltra, s.checkoutUltraKit,
+    s.productPro, s.productProKit, s.productUltra, s.productUltraKit,
+  ];
+  const existing = await get("SELECT id FROM cakto_settings WHERE id = 1");
+  if (existing) {
+    await run(
+      "UPDATE cakto_settings SET webhook_secret = ?, checkout_pro = ?, checkout_pro_kit = ?, checkout_ultra = ?, checkout_ultra_kit = ?, product_pro = ?, product_pro_kit = ?, product_ultra = ?, product_ultra_kit = ? WHERE id = 1",
+      params,
+    );
+  } else {
+    await run(
+      "INSERT INTO cakto_settings (id, webhook_secret, checkout_pro, checkout_pro_kit, checkout_ultra, checkout_ultra_kit, product_pro, product_pro_kit, product_ultra, product_ultra_kit) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      params,
+    );
+  }
+}
+
+// Link de checkout da Cakto para o plano escolhido, com os dados da conta
+// pré-preenchidos (parâmetros documentados: email, name) e o id do usuário
+// em callback, que volta no webhook (data.callback) para amarrar o pedido
+// à conta mesmo se o comprador trocar o e-mail no checkout. O callback é
+// só o id numérico do usuário (opaco, não é dado pessoal). Não preenchemos
+// document nem phone: o WebHunter não guarda CPF nem telefone.
+route("GET", "/api/cakto/checkout", async (req, res, _body, query) => {
+  const { user } = await requireUser(req);
+  if (planInfoOf(user).active) {
+    throw httpError(400, "Seu plano já está ativo e dentro da validade. Se quiser renovar, fale com o suporte.");
+  }
+  const tier = query.get("tier") === "ultra" ? "ultra" : "pro";
+  const material = query.get("material") === "1";
+  const settings = await loadCaktoSettings();
+  // Link do plano com kit: se o administrador cadastrou um produto separado
+  // (Pro + kit / Ultra + kit), usa ele; se não, usa o link do plano e o kit
+  // entra como order bump dentro do checkout da Cakto.
+  const baseLink = tier === "ultra" ? settings.checkoutUltra : settings.checkoutPro;
+  const kitLink = tier === "ultra" ? settings.checkoutUltraKit : settings.checkoutProKit;
+  let base = baseLink;
+  let kitViaOrderBump = false;
+  if (material && kitLink) base = kitLink;
+  else if (material && !kitLink) kitViaOrderBump = true;
+  if (!base) {
+    throw httpError(400, "O pagamento pela Cakto ainda não está configurado. Fale com o suporte.");
+  }
+  let url;
+  try {
+    url = new URL(base);
+  } catch {
+    throw httpError(400, "O link de checkout da Cakto está inválido. Fale com o suporte.");
+  }
+  url.searchParams.set("email", user.email);
+  url.searchParams.set("name", user.name);
+  url.searchParams.set("callback", String(user.id));
+  sendJson(res, 200, {
+    url: url.toString(),
+    tier,
+    material,
+    kitViaOrderBump,
+    totalCents: PLAN_TOTAL_CENTS[tier] + (material ? MATERIAL_CENTS : 0),
+  });
+});
+
+// Extrai um campo do pedido (o objeto data do webhook). Os nomes seguem o
+// payload documentado da Cakto; os caminhos alternativos cobrem pequenas
+// variações de entrega.
+function caktoField(data, ...paths) {
+  for (const path of paths) {
+    let cur = data;
+    let ok = true;
+    for (const key of path.split(".")) {
+      if (cur && typeof cur === "object" && key in cur) cur = cur[key];
+      else { ok = false; break; }
+    }
+    if (ok && typeof cur === "string" && cur.trim()) return cur.trim();
+  }
+  return "";
+}
+
+function caktoNumber(data, ...paths) {
+  for (const path of paths) {
+    let cur = data;
+    let ok = true;
+    for (const key of path.split(".")) {
+      if (cur && typeof cur === "object" && key in cur) cur = cur[key];
+      else { ok = false; break; }
+    }
+    if (ok && typeof cur === "number" && Number.isFinite(cur)) return cur;
+  }
+  return null;
+}
+
+// Identifica o plano do pedido principal: primeiro pelo id do produto
+// configurado, depois pelo id da oferta (o trecho final do link de
+// checkout), depois pelo nome do produto (ex.: "WebHunter Ultra",
+// "WebHunter Pro + kit"); por último, pelo valor total do pedido. Devolve
+// null quando não dá para identificar com segurança. O pedido do kit
+// (order bump) não passa por aqui: ele é tratado à parte, pelo offer_type.
+function caktoPlanOf(data, settings) {
+  const byId = {};
+  if (settings.productPro) byId[settings.productPro] = { tier: "pro", material: false };
+  if (settings.productProKit) byId[settings.productProKit] = { tier: "pro", material: true };
+  if (settings.productUltra) byId[settings.productUltra] = { tier: "ultra", material: false };
+  if (settings.productUltraKit) byId[settings.productUltraKit] = { tier: "ultra", material: true };
+  const productId = caktoField(data, "product.id");
+  if (productId && byId[productId]) return byId[productId];
+  const byOffer = {};
+  const offerOfLink = (link) => {
+    try {
+      const parts = new URL(link).pathname.split("/").filter(Boolean);
+      return parts.length ? parts[parts.length - 1] : "";
+    } catch { return ""; }
+  };
+  if (settings.checkoutPro) byOffer[offerOfLink(settings.checkoutPro)] = { tier: "pro", material: false };
+  if (settings.checkoutProKit) byOffer[offerOfLink(settings.checkoutProKit)] = { tier: "pro", material: true };
+  if (settings.checkoutUltra) byOffer[offerOfLink(settings.checkoutUltra)] = { tier: "ultra", material: false };
+  if (settings.checkoutUltraKit) byOffer[offerOfLink(settings.checkoutUltraKit)] = { tier: "ultra", material: true };
+  const offerId = caktoField(data, "offer.id");
+  if (offerId && byOffer[offerId]) return byOffer[offerId];
+  const productName = caktoField(data, "product.name");
+  if (productName) {
+    const lower = productName.toLowerCase();
+    const tier = /ultra/.test(lower) ? "ultra" : /\bpro\b/.test(lower) ? "pro" : null;
+    if (tier) return { tier, material: /kit|material|como vender/i.test(productName) };
+  }
+  const amount = caktoNumber(data, "amount", "offer.price");
+  if (amount !== null) {
+    const cents = amount >= 100 ? Math.round(amount) : Math.round(amount * 100);
+    const byAmount = {
+      1990: { tier: "pro", material: false },
+      2990: { tier: "pro", material: true },
+      3490: { tier: "ultra", material: false },
+      4490: { tier: "ultra", material: true },
+    };
+    if (byAmount[cents]) return byAmount[cents];
+  }
+  return null;
+}
+
+// Acha a conta do pedido: primeiro pelo callback (id do usuário, enviado
+// no link do checkout), depois pelo e-mail do comprador no webhook.
+async function caktoUserOf(data) {
+  const callback = Number(caktoField(data, "callback"));
+  if (Number.isInteger(callback) && callback > 0) {
+    const byCallback = await get("SELECT * FROM users WHERE id = ?", [callback]);
+    if (byCallback) return byCallback;
+  }
+  const email = caktoField(data, "customer.email", "email").toLowerCase();
+  if (email) {
+    const byEmail = await get("SELECT * FROM users WHERE lower(email) = ?", [email]);
+    if (byEmail) return byEmail;
+  }
+  return null;
+}
+
+// Libera o kit (material) para o usuário do pedido principal. O pedido do
+// bump (offer_type "orderbump") traz parent_order com o refId do principal;
+// sem o principal, não dá para saber de qual plano o kit é — o pedido
+// fica "pendente-principal" e é retomado quando o principal chegar (ou o
+// admin libera manualmente).
+async function grantCaktoKit(data, orderId, settings, now) {
+  const parentRef = caktoField(data, "parent_order");
+  const main = parentRef
+    ? await get("SELECT * FROM cakto_orders WHERE ref_id = ? AND event_type = 'purchase_approved'", [parentRef])
+    : null;
+  if (!main) return "pendente-principal";
+  if (!main.user_id) return "sem-conta";
+  const user = await get("SELECT * FROM users WHERE id = ?", [main.user_id]);
+  if (!user) return "sem-conta";
+  const tier = main.tier || (user.plan_tier === "ultra" ? "ultra" : user.plan_tier === "pro" ? "pro" : null);
+  if (!tier) return "sem-plano";
+  // Já aplicado numa tentativa anterior: não registra de novo.
+  const prior = await get("SELECT * FROM cakto_orders WHERE order_id = ? AND event_type = 'purchase_approved'", [orderId]);
+  if (prior?.payment_request_id) return "processado";
+  const totalCents = MATERIAL_CENTS;
+  const recent = await get(
+    "SELECT * FROM payment_requests WHERE user_id = ? AND tier = ? AND material = 1 AND total_cents = ? AND status = 'confirmado' AND source = 'cakto' AND created_at >= ? ORDER BY id DESC",
+    [user.id, tier, totalCents, now - 30 * 60 * 1000],
+  );
+  let paymentRequestId = recent?.id ?? null;
+  // O material é marcado sempre. Se uma tentativa anterior caiu no meio do
+  // caminho, a venda do kit já está registrada (recent) e não é registrada
+  // de novo.
+  await run("UPDATE users SET plan_material = 1 WHERE id = ?", [user.id]);
+  if (!recent) {
+    const payerName = caktoField(data, "customer.name") || user.name;
+    const payerPhone = caktoField(data, "customer.phone");
+    const info = await run(
+      "INSERT INTO payment_requests (user_id, payer_name, payer_phone, tier, material, total_cents, status, source, decided_at, decided_by, created_at) VALUES (?, ?, ?, ?, 1, ?, 'confirmado', 'cakto', ?, NULL, ?)",
+      [user.id, payerName, payerPhone, tier, totalCents, now, now],
+      { returningId: true },
+    );
+    paymentRequestId = Number(info.lastInsertRowid) || null;
+  }
+  await run(
+    "UPDATE cakto_orders SET user_id = ?, payment_request_id = ?, tier = ?, material = 1, total_cents = ? WHERE order_id = ? AND event_type = ?",
+    [user.id, paymentRequestId, tier, totalCents, orderId, "purchase_approved"],
+  );
+  return "processado";
+}
+
+// Retoma os bumps que chegaram antes do pedido principal: quando o
+// principal é processado, os kits pendentes dele são liberados agora.
+async function processPendingCaktoBumps(refId, settings, now) {
+  if (!refId) return;
+  const pending = await all(
+    "SELECT * FROM cakto_orders WHERE parent_order = ? AND event_type = 'purchase_approved' AND status = 'pendente-principal' ORDER BY created_at ASC",
+    [refId],
+  );
+  for (const row of pending) {
+    try {
+      const data = JSON.parse(row.payload || "{}").data ?? {};
+      const outcome = await grantCaktoKit(data, row.order_id, settings, now);
+      await run("UPDATE cakto_orders SET status = ? WHERE order_id = ? AND event_type = ?", [outcome, row.order_id, "purchase_approved"]);
+    } catch (e) {
+      console.error("Cakto webhook: falha ao retomar bump pendente", row.order_id, e);
+    }
+  }
+}
+
+async function processCaktoEvent(data, orderId, eventType, settings, now) {
+  const status = caktoField(data, "status");
+  const offerType = caktoField(data, "offer_type");
+  if (eventType === "purchase_approved" && status === "paid") {
+    if (offerType === "orderbump") {
+      return grantCaktoKit(data, orderId, settings, now);
+    }
+    const plan = caktoPlanOf(data, settings);
+    if (!plan) return "sem-produto";
+    const user = await caktoUserOf(data);
+    if (!user) return "sem-conta";
+    // Já aplicado numa tentativa anterior (reenvio depois de uma queda no
+    // meio do caminho): não libera nem registra de novo.
+    const prior = await get("SELECT * FROM cakto_orders WHERE order_id = ? AND event_type = 'purchase_approved'", [orderId]);
+    if (prior?.payment_request_id) return "processado";
+    const totalCents = PLAN_TOTAL_CENTS[plan.tier] + (plan.material ? MATERIAL_CENTS : 0);
+    const recent = await get(
+      "SELECT * FROM payment_requests WHERE user_id = ? AND tier = ? AND material = ? AND total_cents = ? AND status = 'confirmado' AND source = 'cakto' AND created_at >= ? ORDER BY id DESC",
+      [user.id, plan.tier, plan.material ? 1 : 0, totalCents, now - 30 * 60 * 1000],
+    );
+    let paymentRequestId = recent?.id ?? null;
+    // O plano é ativado (ou renovado) sempre: um pedido novo vale 30 dias
+    // a partir de agora. Se uma tentativa anterior caiu no meio do
+    // caminho, a venda já está registrada (recent) e não é registrada de
+    // novo — só a ativação é repetida.
+    await activatePlanForUser(user.id, plan.tier, plan.material);
+    if (!recent) {
+      const payerName = caktoField(data, "customer.name") || user.name;
+      const payerPhone = caktoField(data, "customer.phone");
+      const info = await run(
+        "INSERT INTO payment_requests (user_id, payer_name, payer_phone, tier, material, total_cents, status, source, decided_at, decided_by, created_at) VALUES (?, ?, ?, ?, ?, ?, 'confirmado', 'cakto', ?, NULL, ?)",
+        [user.id, payerName, payerPhone, plan.tier, plan.material ? 1 : 0, totalCents, now, now],
+        { returningId: true },
+      );
+      paymentRequestId = Number(info.lastInsertRowid) || null;
+    }
+    await run(
+      "UPDATE cakto_orders SET user_id = ?, payment_request_id = ?, tier = ?, material = ?, total_cents = ? WHERE order_id = ? AND event_type = ?",
+      [user.id, paymentRequestId, plan.tier, plan.material ? 1 : 0, totalCents, orderId, eventType],
+    );
+    // O bump do kit pode ter chegado antes do principal: libera agora.
+    await processPendingCaktoBumps(caktoField(data, "refId"), settings, now);
+    return "processado";
+  }
+  if (eventType === "refund" || eventType === "chargeback") {
+    // Reembolso (o comprador tem 7 dias) ou chargeback: revoga o que este
+    // pedido tinha liberado e tira a venda da receita confirmada.
+    const approved = await get("SELECT * FROM cakto_orders WHERE order_id = ? AND event_type = 'purchase_approved'", [orderId]);
+    if (!approved || !approved.user_id) return "sem-pedido";
+    if (offerType === "orderbump") {
+      // Reembolso só do kit: tira o material e mantém o plano.
+      await run("UPDATE users SET plan_material = 0 WHERE id = ?", [approved.user_id]);
+    } else {
+      await run(
+        "UPDATE users SET plan = 'trial', plan_tier = NULL, plan_material = 0, plan_activated_at = NULL, plan_expires_at = NULL WHERE id = ?",
+        [approved.user_id],
+      );
+      // Se o pedido principal tinha kit (bump), a venda do kit também sai
+      // da receita.
+      const bumps = await all(
+        "SELECT * FROM cakto_orders WHERE parent_order = ? AND event_type = 'purchase_approved' AND payment_request_id IS NOT NULL",
+        [approved.ref_id],
+      );
+      for (const bump of bumps) {
+        await run("UPDATE payment_requests SET status = 'reembolsado' WHERE id = ?", [bump.payment_request_id]);
+      }
+    }
+    if (approved.payment_request_id) {
+      await run("UPDATE payment_requests SET status = 'reembolsado' WHERE id = ?", [approved.payment_request_id]);
+    }
+    await run(
+      "UPDATE cakto_orders SET user_id = ?, tier = ?, material = ?, total_cents = ? WHERE order_id = ? AND event_type = ?",
+      [approved.user_id, approved.tier, approved.material, approved.total_cents, orderId, eventType],
+    );
+    return "processado";
+  }
+  return "ignorado";
+}
+
+route("POST", "/api/cakto/webhook", async (req, res, body, _query) => {
+  await ensurePaymentRequestsSourceColumn();
+  const settings = await loadCaktoSettings();
+  const secret = settings.webhookSecret || "";
+  const timestamp = String(req.headers["x-cakto-timestamp"] ?? "");
+  const signature = String(req.headers["x-cakto-signature"] ?? "");
+  const rawBody = typeof req.rawBody === "string" ? req.rawBody : "";
+  // Sem segredo configurado, sem o corpo cru (a assinatura é calculada
+  // sobre ele) ou sem os headers da Cakto, não dá para validar: recusa.
+  // Falha fechada. A Cakto não retenta respostas não-2xx, então um 401
+  // aqui é definitivo para aquela entrega.
+  if (!secret || !rawBody || !timestamp || !signature) {
+    return sendJson(res, 401, { error: "Webhook da Cakto sem validação." });
+  }
+  const ts = Number(timestamp);
+  if (!Number.isFinite(ts) || Math.abs(Date.now() / 1000 - ts) > 300) {
+    return sendJson(res, 401, { error: "Webhook da Cakto fora da validade." });
+  }
+  if (!signature.startsWith("v1=")) {
+    return sendJson(res, 401, { error: "Assinatura do webhook inválida." });
+  }
+  const expected = createHmac("sha256", secret).update(`${timestamp}.`).update(rawBody, "utf8").digest("hex");
+  const a = Buffer.from(signature.slice(3));
+  const b = Buffer.from(expected);
+  if (a.length !== b.length || !timingSafeEqual(a, b)) {
+    return sendJson(res, 401, { error: "Assinatura do webhook inválida." });
+  }
+  const eventType = typeof body?.event === "string" ? body.event : "";
+  const rawData = body?.data;
+  if (!eventType || rawData === undefined || rawData === null) {
+    return sendJson(res, 200, { ok: true, ignored: true });
+  }
+  // Webhook V2: data é um array com todos os pedidos da cobrança
+  // (principal + bump); V1: um único pedido.
+  const items = Array.isArray(rawData) ? rawData : [rawData];
+  const now = Date.now();
+  for (const data of items) {
+    if (!data || typeof data !== "object") continue;
+    const orderId = typeof data.id === "string" ? data.id : "";
+    if (!orderId) continue;
+    const refId = typeof data.refId === "string" ? data.refId : "";
+    const parentOrder = typeof data.parent_order === "string" ? data.parent_order : "";
+    const inserted = await run(
+      "INSERT INTO cakto_orders (order_id, event_type, ref_id, parent_order, status, payload, created_at) VALUES (?, ?, ?, ?, 'recebido', ?, ?) ON CONFLICT (order_id, event_type) DO NOTHING",
+      [orderId, eventType, refId, parentOrder, JSON.stringify(body).slice(0, 20000), now],
+    );
+    if (inserted.changes === 0) {
+      // Reenvio da Cakto: o evento já foi registrado. Se ainda estava só
+      // "recebido" (a primeira tentativa caiu no meio), processa agora; se
+      // já foi processado, não faz nada de novo.
+      const existing = await get("SELECT * FROM cakto_orders WHERE order_id = ? AND event_type = ?", [orderId, eventType]);
+      if (!existing || existing.status !== "recebido") continue;
+    }
+    try {
+      const outcome = await processCaktoEvent(data, orderId, eventType, settings, now);
+      await run("UPDATE cakto_orders SET status = ? WHERE order_id = ? AND event_type = ?", [outcome, orderId, eventType]);
+    } catch (e) {
+      // Erro ao processar: o pedido fica "recebido" e a resposta é 500. A
+      // Cakto não retenta não-2xx sozinha; o reenvio é manual no painel
+      // (ou pela API de event_resend) e aí o pedido é processado.
+      console.error("Cakto webhook: falha ao processar", orderId, eventType, e);
+      throw e;
+    }
+  }
+  return sendJson(res, 200, { ok: true });
+});
+
+route("GET", "/api/admin/cakto", async (req, res) => {
+  await requireAdmin(req);
+  await ensurePaymentRequestsSourceColumn();
+  const settings = await loadCaktoSettings();
+  const orders = await all("SELECT * FROM cakto_orders ORDER BY created_at DESC LIMIT 50");
+  sendJson(res, 200, {
+    webhookUrl: PUBLIC_URL ? `${PUBLIC_URL}/api/cakto/webhook` : "",
+    configured: Boolean(settings.webhookSecret && settings.checkoutPro && settings.checkoutUltra),
+    secretHint: settings.webhookSecret ? `••••${settings.webhookSecret.slice(-4)}` : "",
+    checkoutPro: settings.checkoutPro,
+    checkoutProKit: settings.checkoutProKit,
+    checkoutUltra: settings.checkoutUltra,
+    checkoutUltraKit: settings.checkoutUltraKit,
+    productPro: settings.productPro,
+    productProKit: settings.productProKit,
+    productUltra: settings.productUltra,
+    productUltraKit: settings.productUltraKit,
+    orders: orders.map((o) => ({
+      orderId: o.order_id,
+      refId: o.ref_id,
+      parentOrder: o.parent_order,
+      eventType: o.event_type,
+      userId: o.user_id,
+      tier: o.tier,
+      material: o.material === 1,
+      totalCents: o.total_cents,
+      status: o.status,
+      createdAt: new Date(o.created_at).toISOString(),
+    })),
+  });
+});
+
+route("POST", "/api/admin/cakto/settings", async (req, res, body) => {
+  const { user: admin } = await requireAdmin(req);
+  const password = String(body.password ?? "");
+  if (!verifyPassword(password, admin.password_hash)) {
+    throw httpError(400, "Senha incorreta. A Cakto não foi alterada.");
+  }
+  const clean = (v) => String(v ?? "").trim().slice(0, 500);
+  const next = {
+    webhookSecret: clean(body.webhookSecret),
+    checkoutPro: clean(body.checkoutPro),
+    checkoutProKit: clean(body.checkoutProKit),
+    checkoutUltra: clean(body.checkoutUltra),
+    checkoutUltraKit: clean(body.checkoutUltraKit),
+    productPro: clean(body.productPro),
+    productProKit: clean(body.productProKit),
+    productUltra: clean(body.productUltra),
+    productUltraKit: clean(body.productUltraKit),
+  };
+  for (const key of ["checkoutPro", "checkoutProKit", "checkoutUltra", "checkoutUltraKit"]) {
+    if (next[key] && !next[key].startsWith("https://pay.cakto.com.br/")) {
+      throw httpError(400, "Os links de checkout precisam começar com https://pay.cakto.com.br/");
+    }
+  }
+  await saveCaktoSettings(next);
+  sendJson(res, 200, { ok: true });
 });
 
 route("GET", "/api/admin/mp", async (req, res) => {
@@ -1802,6 +2613,7 @@ route("GET", "/api/admin/users", async (req, res) => {
 
 route("GET", "/api/admin/payments", async (req, res) => {
   await requireAdmin(req);
+  await ensurePaymentRequestsSourceColumn();
   const rows = await all(
     `SELECT p.*, u.name AS user_name, u.email AS user_email FROM payment_requests p
      JOIN users u ON u.id = p.user_id ORDER BY p.id DESC`,
@@ -2013,6 +2825,10 @@ function readBody(req) {
     if (req.body !== undefined && req.body !== null) {
       if (typeof req.body === "object") return resolve(req.body);
       if (typeof req.body === "string" && req.body.length > 0) {
+        // Guarda o corpo cru: os webhooks da Kiwify (HMAC-SHA1) e da Cakto
+        // (HMAC-SHA256) validam a assinatura sobre os bytes exatos
+        // recebidos (ver rotas abaixo).
+        req.rawBody = req.body;
         try {
           return resolve(JSON.parse(req.body));
         } catch {
@@ -2034,6 +2850,10 @@ function readBody(req) {
     });
     req.on("end", () => {
       const raw = Buffer.concat(chunks).toString("utf8");
+      // Guarda o corpo cru: os webhooks da Kiwify (HMAC-SHA1) e da Cakto
+      // (HMAC-SHA256) validam a assinatura sobre os bytes exatos recebidos
+      // (ver rotas abaixo).
+      req.rawBody = raw;
       if (!raw) return resolve({});
       try {
         resolve(JSON.parse(raw));
