@@ -442,8 +442,8 @@ code.k { background: var(--bg); border: 1px solid var(--border); border-radius: 
 .lp-check-dark li { padding-left: 26px; position: relative; margin-top: 8px; color: #3f5468; }
 .lp-check-dark li::before { content: "✓"; position: absolute; left: 0; color: #16a34a; font-weight: 900; }
 
-/* cartões de preço: brancos sobre a faixa mais escura (como na referência) */
-.lp-price-card { background: #fff; color: #0a1f33; border: 1px solid #d7e0e8; border-radius: 20px; padding: 22px; box-shadow: 0 14px 34px rgba(0,0,0,.35); display: flex; flex-direction: column; }
+/* cartões de preço: brancos sobre a faixa mais escura (como na referência), maiores e com o Ultra em destaque */
+.lp-price-card { background: #fff; color: #0a1f33; border: 1px solid #d7e0e8; border-radius: 20px; padding: 28px; box-shadow: 0 14px 34px rgba(0,0,0,.35); display: flex; flex-direction: column; }
 .lp-price-card .lp-btn { margin-top: auto; }
 .lp-price-card p { margin: 0 0 10px; }
 .lp-price-card .lp-check-dark { margin-bottom: 16px; }
@@ -451,8 +451,9 @@ code.k { background: var(--bg); border: 1px solid var(--border); border-radius: 
 .lp-price-trial .lp-kicker-dark { color: #04160a; }
 .lp-price-trial .lp-lead-dark, .lp-price-trial .lp-check-dark li { color: #04160a; }
 .lp-price-trial .lp-check-dark li::before { color: #04160a; }
-.lp-price-hot { border-color: #22c55e; border-width: 2px; }
-.lp-price { font-family: "Archivo", system-ui, sans-serif; font-size: 38px; font-weight: 900; margin: 8px 0 4px; }
+.lp-price-hot { border-color: #22c55e; border-width: 3px; transform: scale(1.03); box-shadow: 0 20px 44px rgba(0,0,0,.45); }
+.lp-price { font-family: "Archivo", system-ui, sans-serif; font-size: 48px; font-weight: 900; margin: 8px 0 4px; }
+.lp-pill-hot { display: inline-block; background: #f97316; color: #fff; border-radius: 999px; padding: 4px 12px; font-size: 14px; font-weight: 700; }
 .lp-per { color: #b9cbd9; font-size: 16px; font-weight: 400; }
 .lp-per-dark { color: #5b7186; font-size: 16px; font-weight: 400; }
 
