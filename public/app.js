@@ -9,6 +9,9 @@ let user = null;
 try { user = JSON.parse(localStorage.getItem(USER_KEY) || "null"); } catch { user = null; }
 let screen = "inicio";
 let segmentParam = "";
+// Aviso de uma busca que terminou sem empresa nova: aparece no topo de
+// Meus leads (um toast de 3 s some rápido demais e o usuário não vê).
+let leadsNotice = null;
 
 const $ = (sel) => document.querySelector(sel);
 const root = () => $("#screen-root");
@@ -881,11 +884,12 @@ async function screenSearch() {
         const data = await post("/api/search", { city, state, segments: [...chosen], limit: Math.max(1, step) });
         // Terminou de buscar (ou parou no meio): vai direto para Meus leads,
         // com os leads já salvos na lista. Não para na tela de Buscar — nem
-        // quando não achou empresa nova (nesse caso avisa com um toast).
+        // quando não achou empresa nova (nesse caso o motivo aparece no topo
+        // de Meus leads, em vez de um toast que some em 3 s).
         if (data.found.length === 0) {
-          toast(data.cappedByTrial
+          leadsNotice = data.cappedByTrial
             ? "Seus 10 leads do teste grátis já foram revelados. Libere o acesso completo com Pix para continuar buscando."
-            : "Nenhuma empresa nova com esses filtros. Tente outra cidade ou segmento.");
+            : "Nenhuma empresa nova com esses filtros. Tente outra cidade ou segmento.";
         }
         go("leads");
       } catch (e) {
@@ -932,7 +936,9 @@ async function leadsScreen({ onlyDiscovered, title }) {
   if (onlyDiscovered) companies = companies.filter((c) => c.discovered);
   const cities = [...new Map(companies.map((c) => [`${c.city}|${c.state}`, c])).values()];
   const segments = [...new Set(companies.map((c) => c.segment))].sort();
+  const notice = leadsNotice; leadsNotice = null;
   root().innerHTML = `
+    ${notice ? `<section class="card" style="border-color:var(--warn)"><p style="margin:0">${esc(notice)}</p></section>` : ""}
     <section class="card">
       <label for="lead-q">Buscar por nome, endereço ou segmento</label>
       <input type="text" id="lead-q" maxlength="120" placeholder="Ex.: desentupidora">
