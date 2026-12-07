@@ -223,7 +223,7 @@ $("#auth-form").addEventListener("submit", async (e) => {
 const LEGAL = {
   termos: {
     title: "Termos de uso",
-    body: "O WebHunter é uma ferramenta de prospecção comercial: ele reúne empresas reais com telefone público e ajuda você a entrar em contato oferecendo seus serviços. Você é responsável pelas mensagens que envia e pelo respeito às regras do WhatsApp e à legislação (incluindo a LGPD e as regras contra spam). O teste grátis dá direito a 10 leads e 10 mensagens. Os planos pagos duram 30 dias, são pagos uma única vez via Pix e não renovam sozinhos. A liberação do plano acontece após a confirmação manual do pagamento pelo administrador.",
+    body: "O WebHunter é uma ferramenta de prospecção comercial: ele reúne empresas reais com telefone público e ajuda você a entrar em contato oferecendo seus serviços. Você é responsável pelas mensagens que envia e pelo respeito às regras do WhatsApp e à legislação (incluindo a LGPD e as regras contra spam). O teste grátis dá direito a 10 leads e 10 mensagens. Os planos pagos duram 30 dias, são pagos uma única vez via Pix e não renovam sozinhos. O pagamento é feito no checkout da Cakto e o plano é liberado sozinho quando o pagamento é aprovado. Se a liberação demorar, o administrador pode confirmar o pagamento manualmente.",
   },
   privacidade: {
     title: "Política de privacidade",
@@ -1304,42 +1304,20 @@ function maskCelular(value) {
 const PLAN_PRICES = { pro: 19.9, ultra: 34.9 };
 const MATERIAL_PRICE = 10;
 
+// Pagamento pela Cakto: o cliente escolhe o plano aqui e paga no checkout
+// da Cakto (o Pix é recebido no nome da Cakto, não no nome pessoal do
+// dono). Quando o pagamento é aprovado, a Cakto avisa o WebHunter por
+// webhook e o plano libera sozinho em até alguns minutos. O código da
+// Kiwify e do Mercado Pago continua no servidor como alternativa desativada
+// e não aparece mais nesta tela.
 async function openPix() {
-  const [settings, dash, mpStatus] = await Promise.all([
-    api("/api/settings"),
-    api("/api/dashboard"),
-    api("/api/mp/status").catch(() => ({ connected: false })),
-  ]);
+  const dash = await api("/api/dashboard");
   let tier = "pro";
   let material = false;
   let step = "planos";
-  let mpCharge = null;
-  let mpPaid = false;
-  let mpError = "";
-  let mpCopied = false;
-  let mpTimer = null;
-  const mpConnected = mpStatus.connected === true;
-  function stopMpPoll() {
-    if (mpTimer) { clearInterval(mpTimer); mpTimer = null; }
-  }
-  function startMpPoll() {
-    stopMpPoll();
-    mpTimer = setInterval(async () => {
-      if (!mpCharge || mpPaid) { stopMpPoll(); return; }
-      // O modal fechou ou a tela mudou: para de conferir.
-      if (!document.querySelector("#mp-check")) { stopMpPoll(); return; }
-      try {
-        const r = await post(`/api/mp/pix/${mpCharge.id}/check`);
-        if (r.status === "aprovado") { mpPaid = true; mpError = ""; stopMpPoll(); render(); }
-        else if (r.status === "expirado" || r.status === "cancelado") {
-          mpCharge = null;
-          mpError = "Essa cobrança venceu ou foi cancelada. Gere uma nova para pagar.";
-          stopMpPoll();
-          render();
-        }
-      } catch { /* tenta de novo no próximo ciclo */ }
-    }, 6000);
-  }
+  let ckError = "";
+  let ckOpened = false;
+  let ckKitViaBump = false;
   const benefits = () => [
     tier === "ultra" ? "Até 700 leads com WhatsApp por dia" : "Até 350 leads com WhatsApp por dia",
     "Até 200 envios de WhatsApp por dia",
@@ -1349,7 +1327,6 @@ async function openPix() {
   const total = () => PLAN_PRICES[tier] + (material ? MATERIAL_PRICE : 0);
 
   function render() {
-    stopMpPoll();
     const planName = tier === "ultra" ? "Ultra" : "Pro";
     let inner = "";
     if (step === "planos") {
@@ -1377,184 +1354,78 @@ async function openPix() {
           <button type="button" class="btn btn-ghost" data-close>Fechar</button>
           <button type="button" class="btn btn-green" id="pix-continue">Continuar</button>
         </div>`;
-    } else if (step === "pagamento") {
+    } else {
       inner = `
         <h2 class="font-display" style="margin-top:0">Pagamento</h2>
         ${dash.leadsRemaining >= 0 ? `<div class="card" style="border-color:#fbbf24"><h3 class="font-display" style="margin:0 0 4px">Teste grátis</h3><p class="small" style="margin:0">Restam ${dash.leadsRemaining} leads com WhatsApp e ${dash.messagesRemaining} mensagens no teste.</p></div>` : ""}
-        <form id="pix-form" style="margin-top:12px">
-          <label for="pix-name">Nome completo</label>
-          <input type="text" id="pix-name" maxlength="80" value="${esc(user.name)}">
-          <label for="pix-doc">CPF ou CNPJ</label>
-          <input type="text" id="pix-doc" inputmode="numeric" placeholder="000.000.000-00">
-          <p class="hint">Exigido pelo Pix. Não fica guardado.</p>
-          <label for="pix-phone">Celular</label>
-          <input type="tel" id="pix-phone" inputmode="tel" placeholder="(31) 99999-9999">
-          <p id="pix-form-error" class="error" role="alert" hidden></p>
-          <div class="row">
-            <button type="button" class="btn btn-ghost" id="pix-back">Voltar</button>
-            <button type="submit" class="btn btn-green">Gerar Pix de ${brl(total())}</button>
-          </div>
-        </form>
         <div class="card" style="margin-top:12px">
           <h3 class="font-display" style="margin:0 0 6px">Plano ${planName}</h3>
           <ul class="small" style="margin:0;padding-left:18px">${benefits().map((b) => `<li>${esc(b)}</li>`).join("")}</ul>
+          <p style="font-weight:800;font-size:18px;margin:10px 0 0">Total no Pix: ${brl(total())}</p>
+        </div>
+        <div class="card" style="margin-top:12px">
+          <h3 class="font-display" style="margin:0 0 6px">Pagar com a Cakto</h3>
+          <p class="small" style="margin:0">Você paga no checkout seguro da Cakto, por Pix ou cartão. Quem recebe o Pix é a Cakto, e o checkout leva a marca WebHunter. Assim que o pagamento for aprovado, seu plano ${planName} é liberado sozinho aqui no app, em até alguns minutos, sem você precisar fazer mais nada.</p>
+          ${material && ckKitViaBump ? `<p class="small" style="margin:8px 0 0">Na tela da Cakto, marque o material Como vender sites com IA (+ ${brl(MATERIAL_PRICE)}) para incluir na compra.</p>` : ""}
+          ${ckError ? `<p class="error" role="alert">${esc(ckError)}</p>` : ""}
+          ${ckOpened ? `<p class="ok-msg" role="status">O checkout da Cakto abriu em outra aba. Depois de pagar, volte aqui: seu plano libera sozinho. Se não liberar em alguns minutos, fale com o suporte na tela Ajuda.</p>` : ""}
+          <button type="button" class="btn btn-green" id="ck-pay" style="width:100%;margin-top:10px">Pagar ${brl(total())} na Cakto</button>
         </div>
         <div class="card">
           <h3 class="font-display" style="margin:0 0 6px">Garantia de 7 dias</h3>
-          <p class="small" style="margin:0">Se não for para você, devolvemos 100% do valor em até 48 h. Sem perguntas difíceis.</p>
-        </div>`;
-    } else {
-      const mpHtml = !mpConnected ? "" : mpPaid ? `
-        <div class="card" style="margin-top:12px">
-          <h3 class="font-display" style="margin:0 0 6px">Pagar pelo Mercado Pago (liberação automática)</h3>
-          <p class="ok-msg" role="status" style="margin:6px 0">Pagamento confirmado pelo Mercado Pago!</p>
-          <p class="small">Seu plano ${planName} já está liberado por 30 dias, com os limites dele valendo a partir de agora. Não precisa esperar confirmação manual.</p>
-          <button type="button" class="btn btn-green" data-close style="margin-top:10px;width:100%">Começar a usar</button>
-        </div>` : !mpCharge ? `
-        <div class="card" style="margin-top:12px">
-          <h3 class="font-display" style="margin:0 0 6px">Pagar pelo Mercado Pago (liberação automática)</h3>
-          <p class="small">Gere o Pix pelo Mercado Pago com QR Code e código copia e cola. Assim que o Mercado Pago confirmar o pagamento, seu plano é liberado na hora, nesta mesma tela.</p>
-          ${mpError ? `<p class="error" role="alert">${esc(mpError)}</p>` : ""}
-          <button type="button" class="btn btn-green" id="mp-generate" style="width:100%">Gerar Pix de ${brl(total())} pelo Mercado Pago</button>
-        </div>` : `
-        <div class="card" style="margin-top:12px">
-          <h3 class="font-display" style="margin:0 0 6px">Pagar pelo Mercado Pago (liberação automática)</h3>
-          ${mpCharge.qrCodeBase64 ? `<img id="mp-qr" src="data:image/png;base64,${mpCharge.qrCodeBase64}" alt="QR Code do Pix gerado pelo Mercado Pago" style="display:block;width:208px;height:208px;margin:10px auto;border-radius:12px;background:#fff">` : ""}
-          <p class="small" style="font-weight:700;margin-bottom:4px">Pix copia e cola</p>
-          <p class="small" style="word-break:break-all;margin:0"><code class="k">${esc(mpCharge.qrCode)}</code></p>
-          <button type="button" class="btn btn-navy" id="mp-copy" style="margin-top:10px;width:100%">${mpCopied ? "Código copiado ✓" : "Copiar código Pix"}</button>
-          <p class="small muted" role="status" style="margin-top:10px">Aguardando o pagamento. A tela confere sozinha a cada alguns segundos e libera seu plano assim que o Mercado Pago confirmar.</p>
-          ${mpError ? `<p class="error" role="alert">${esc(mpError)}</p>` : ""}
-          <button type="button" class="btn btn-ghost" id="mp-check" style="width:100%">Já paguei, conferir agora</button>
-        </div>`;
-      inner = `
-        <h2 class="font-display" style="margin-top:0">Pagamento por Pix</h2>
-        <p>Plano <b>${planName}</b>${material ? " + material Como vender sites com IA" : ""} · Total: <b>${brl(total())}</b></p>
-        ${mpHtml}
-        ${mpPaid ? "" : `
-        ${!mpConnected ? `
-        <div class="card" style="margin-top:12px">
-          <h3 class="font-display" style="margin:0 0 6px">Pagamento por Pix em ativação</h3>
-          <p class="small" style="margin:0">O pagamento por Pix está sendo ativado. Volte em instantes ou fale com o suporte na tela Ajuda, dentro do app.</p>
-        </div>` : ""}
-        <div class="row" style="margin-top:12px">
-          <button type="button" class="btn btn-ghost" id="pix-back2">Voltar</button>
+          <p class="small" style="margin:0">Se não for para você, peça o reembolso em até 7 dias após a compra.</p>
         </div>
-        <p class="small" style="margin-top:10px">Dúvidas? Fale com o suporte na tela Ajuda, dentro do app.</p>`}`;
+        <div class="row" style="margin-top:12px">
+          <button type="button" class="btn btn-ghost" id="pix-back">Voltar</button>
+        </div>
+        <p class="small" style="margin-top:10px">Dúvidas? Fale com o suporte na tela Ajuda, dentro do app.</p>`;
     }
     openModal(`<div>${inner}</div>`);
     bind();
-    if (step === "pix" && mpCharge && !mpPaid) startMpPoll();
   }
 
   function bind() {
     document.querySelectorAll("[data-tier]").forEach((b) =>
       b.addEventListener("click", () => {
         tier = b.getAttribute("data-tier");
-        // Mudou o plano ou o material, a cobrança antiga não vale mais.
-        mpCharge = null; mpPaid = false; mpError = "";
+        ckError = "";
+        ckOpened = false;
+        ckKitViaBump = false;
         render();
       }),
     );
     const mat = $("#pix-material");
     if (mat) mat.addEventListener("change", () => {
       material = mat.checked;
-      mpCharge = null; mpPaid = false; mpError = "";
+      ckError = "";
+      ckOpened = false;
+      ckKitViaBump = false;
       render();
     });
     const cont = $("#pix-continue");
     if (cont) cont.addEventListener("click", () => { step = "pagamento"; render(); });
     const back = $("#pix-back");
     if (back) back.addEventListener("click", () => { step = "planos"; render(); });
-    const back2 = $("#pix-back2");
-    if (back2) back2.addEventListener("click", () => { step = "pagamento"; render(); });
-    const form = $("#pix-form");
-    if (form) {
-      const doc = $("#pix-doc");
-      const phone = $("#pix-phone");
-      doc.addEventListener("input", () => { doc.value = maskCpfCnpj(doc.value); });
-      phone.addEventListener("input", () => { phone.value = maskCelular(phone.value); });
-      form.addEventListener("submit", (e) => {
-        e.preventDefault();
-        const errEl = $("#pix-form-error");
-        const fail = (m) => { errEl.textContent = m; errEl.hidden = false; };
-        // O CPF ou CNPJ fica só neste formulário e só vai ao servidor quando
-        // a cobrança é gerada pelo Mercado Pago, que precisa dele; ele nunca
-        // é guardado no WebHunter.
-        if ($("#pix-name").value.trim().length < 2) return fail("Escreva seu nome completo para gerar o Pix.");
-        const docDigits = doc.value.replace(/\D/g, "");
-        if (docDigits.length !== 11 && docDigits.length !== 14) return fail("Confira o CPF ou CNPJ: são 11 dígitos (CPF) ou 14 dígitos (CNPJ).");
-        const phoneDigits = phone.value.replace(/\D/g, "");
-        if (phoneDigits.length !== 10 && phoneDigits.length !== 11) return fail("Confira o celular: use DDD + número, por exemplo (31) 99999-9999.");
-        form.dataset.payerName = $("#pix-name").value.trim();
-        form.dataset.payerPhone = phone.value;
-        form.dataset.payerDoc = docDigits;
-        step = "pix";
-        render();
-        $("#modal-root").dataset.payerName = form.dataset.payerName;
-        $("#modal-root").dataset.payerPhone = form.dataset.payerPhone;
-        $("#modal-root").dataset.payerDoc = form.dataset.payerDoc;
-      });
-    }
-    const mpGen = $("#mp-generate");
-    if (mpGen) mpGen.addEventListener("click", async () => {
-      mpGen.disabled = true;
+    const pay = $("#ck-pay");
+    if (pay) pay.addEventListener("click", async () => {
+      // Abre a aba em branco no clique (dentro do gesto do usuário, para o
+      // navegador não bloquear o popup) e navega para o checkout quando o
+      // servidor responder com o link.
+      const win = window.open("about:blank", "_blank", "noopener");
+      pay.disabled = true;
       try {
-        const r = await post("/api/mp/pix", {
-          tier, material,
-          payerName: $("#modal-root").dataset.payerName || user.name,
-          payerDoc: $("#modal-root").dataset.payerDoc || "",
-          payerPhone: $("#modal-root").dataset.payerPhone || "",
-        });
-        mpCharge = r;
-        mpCopied = false;
-        mpError = "";
+        const r = await api(`/api/cakto/checkout?tier=${tier}&material=${material ? "1" : "0"}`);
+        ckOpened = true;
+        ckError = "";
+        ckKitViaBump = r.kitViaOrderBump === true;
         render();
+        if (win) win.location.href = r.url;
+        else window.location.href = r.url;
       } catch (e) {
-        mpError = e.message;
+        if (win) win.close();
+        ckError = e.message;
         render();
       }
-    });
-    const mpCopy = $("#mp-copy");
-    if (mpCopy) mpCopy.addEventListener("click", async () => {
-      if (!mpCharge) return;
-      let ok = false;
-      try {
-        if (navigator.clipboard && navigator.clipboard.writeText) {
-          await navigator.clipboard.writeText(mpCharge.qrCode);
-          ok = true;
-        }
-      } catch { ok = false; }
-      if (!ok) {
-        try {
-          const ta = document.createElement("textarea");
-          ta.value = mpCharge.qrCode;
-          ta.style.position = "fixed";
-          ta.style.opacity = "0";
-          document.body.appendChild(ta);
-          ta.focus();
-          ta.select();
-          ok = document.execCommand("copy");
-          ta.remove();
-        } catch { ok = false; }
-      }
-      if (ok) { mpCopied = true; mpError = ""; }
-      else { mpError = "Não foi possível copiar automaticamente. Toque no código, selecione tudo e copie manualmente."; }
-      render();
-    });
-    const mpCheck = $("#mp-check");
-    if (mpCheck) mpCheck.addEventListener("click", async () => {
-      if (!mpCharge) return;
-      mpCheck.disabled = true;
-      try {
-        const r = await post(`/api/mp/pix/${mpCharge.id}/check`);
-        if (r.status === "aprovado") { mpPaid = true; mpError = ""; }
-        else if (r.status === "expirado" || r.status === "cancelado") {
-          mpCharge = null;
-          mpError = "Essa cobrança venceu ou foi cancelada. Gere uma nova para pagar.";
-        }
-      } catch (e) { mpError = e.message; }
-      render();
     });
   }
 
@@ -1781,6 +1652,235 @@ async function screenFeedback() {
   });
 }
 
+// ---------- aba Saldo: seção Cakto (pagamento atual) ----------
+async function renderAdminCakto() {
+  const box = $("#admin-cakto");
+  if (!box) return;
+  let d;
+  let me;
+  try {
+    [d, me] = await Promise.all([api("/api/admin/cakto"), api("/api/me")]);
+  } catch (e) {
+    box.innerHTML = `<section class="card"><p class="error" role="alert">${esc(e.message)}</p></section>`;
+    return;
+  }
+  const hasPassword = me.user.hasPassword === true;
+  let secret = "";
+  let password = "";
+  let links = {
+    checkoutPro: d.checkoutPro, checkoutProKit: d.checkoutProKit,
+    checkoutUltra: d.checkoutUltra, checkoutUltraKit: d.checkoutUltraKit,
+    productPro: d.productPro, productProKit: d.productProKit,
+    productUltra: d.productUltra, productUltraKit: d.productUltraKit,
+  };
+  let msg = "";
+  let isError = false;
+
+  function eventLabel(ev) {
+    return ev === "purchase_approved" ? "aprovado"
+      : ev === "refund" ? "reembolsado"
+      : ev === "refund_requested" ? "reembolso pedido"
+      : ev === "chargeback" ? "chargeback"
+      : ev === "purchase_refused" ? "recusado"
+      : ev === "pix_gerado" ? "Pix gerado"
+      : ev === "pix_expirado" ? "Pix expirado" : ev;
+  }
+
+  function draw() {
+    box.innerHTML = `
+      <section class="card">
+        <h2 class="font-display">Pagamento pela Cakto</h2>
+        ${d.configured
+          ? `<p class="ok-msg" role="status">Cakto configurada: checkout e webhook com segredo ${esc(d.secretHint || "")}.</p>`
+          : `<p class="error" role="alert">Cakto ainda não configurada: sem os links de checkout e o segredo do webhook, ninguém consegue pagar. Preencha abaixo.</p>`}
+        <p class="small">O cliente paga no checkout da Cakto e o Pix é recebido no nome da Cakto, com a marca WebHunter no checkout. O dinheiro fica no saldo da Cakto e o saque é feito no painel da Cakto (Financeiro → Saque), por transferência para a sua conta — não dá para sacar por aqui. Vendas no Pix liberam em D+1 (parte principal); uma parte fica retida como reserva de segurança, conforme o painel da sua conta. A taxa de saque aparece na tela de saque da Cakto.</p>
+        <p class="small">URL do webhook para cadastrar na Cakto (Integrações → Webhooks, eventos purchase_approved, refund, refund_requested, chargeback e purchase_refused):<br><code class="k">${esc(d.webhookUrl || "Defina o endereço público do site (PUBLIC_URL) para gerar a URL.")}</code></p>
+      </section>
+      <section class="card">
+        <h3 class="font-display">Configurar a Cakto</h3>
+        <p class="small">Links de checkout dos produtos (aba Links de cada produto na Cakto) e o segredo do webhook. O segredo fica guardado só no servidor e nunca aparece inteiro aqui.</p>
+        <label for="ck-secret">Segredo do webhook</label>
+        <input type="password" id="ck-secret" autocomplete="off" maxlength="500" placeholder="Segredo gerado ao criar o webhook na Cakto" value="${esc(secret)}">
+        <label for="ck-pro">Checkout do Pro (R$ 19,90)</label>
+        <input type="text" id="ck-pro" maxlength="500" placeholder="https://pay.cakto.com.br/..." value="${esc(links.checkoutPro)}">
+        <label for="ck-pro-kit">Checkout do Pro + material (R$ 29,90) — opcional</label>
+        <input type="text" id="ck-pro-kit" maxlength="500" placeholder="https://pay.cakto.com.br/... (se não tiver, o kit entra como order bump)" value="${esc(links.checkoutProKit)}">
+        <label for="ck-ultra">Checkout do Ultra (R$ 34,90)</label>
+        <input type="text" id="ck-ultra" maxlength="500" placeholder="https://pay.cakto.com.br/..." value="${esc(links.checkoutUltra)}">
+        <label for="ck-ultra-kit">Checkout do Ultra + material (R$ 44,90) — opcional</label>
+        <input type="text" id="ck-ultra-kit" maxlength="500" placeholder="https://pay.cakto.com.br/... (se não tiver, o kit entra como order bump)" value="${esc(links.checkoutUltraKit)}">
+        <label for="ck-prod-pro">ID do produto Pro — opcional</label>
+        <input type="text" id="ck-prod-pro" maxlength="200" placeholder="ID do produto na Cakto (para identificar o plano no webhook)" value="${esc(links.productPro)}">
+        <label for="ck-prod-pro-kit">ID do produto Pro + material — opcional</label>
+        <input type="text" id="ck-prod-pro-kit" maxlength="200" value="${esc(links.productProKit)}">
+        <label for="ck-prod-ultra">ID do produto Ultra — opcional</label>
+        <input type="text" id="ck-prod-ultra" maxlength="200" value="${esc(links.productUltra)}">
+        <label for="ck-prod-ultra-kit">ID do produto Ultra + material — opcional</label>
+        <input type="text" id="ck-prod-ultra-kit" maxlength="200" value="${esc(links.productUltraKit)}">
+        <label for="ck-password">Sua senha de administrador</label>
+        <input type="password" id="ck-password" autocomplete="current-password" maxlength="72" value="${esc(password)}">
+        ${msg ? `<p class="${isError ? "error" : "ok-msg"}" role="${isError ? "alert" : "status"}">${esc(msg)}</p>` : ""}
+        <button type="button" class="btn btn-green" id="ck-save" style="width:100%" ${!hasPassword ? "disabled" : ""}>Salvar configuração da Cakto</button>
+      </section>
+      <section>
+        <h3 class="font-display" style="font-size:18px">Pedidos da Cakto</h3>
+        ${d.orders.length ? d.orders.map((o) => `
+          <article class="card">
+            <div class="lead-head">
+              <p class="lead-name">${o.tier ? `Plano ${o.tier === "ultra" ? "Ultra" : "Pro"}${o.material ? " + material" : ""}` : o.parentOrder ? "Material (order bump)" : "Pedido"} · ${brl(o.totalCents / 100)}</p>
+              <span class="chip ${o.status === "processado" ? "green" : o.status === "sem-conta" || o.status === "sem-produto" || o.status === "pendente-principal" ? "amber" : ""}">${esc(o.status)}</span>
+            </div>
+            <p class="small muted" style="margin:4px 0">Pedido ${esc((o.refId || o.orderId).slice(0, 13))}… · ${esc(eventLabel(o.eventType))} · ${esc(fmtDate(o.createdAt))}</p>
+            ${o.status === "sem-conta" ? `<p class="small">O comprador pagou com um e-mail diferente da conta dele. Confira o pedido na Cakto e libere o plano manualmente na aba Pagamentos ou Usuários.</p>` : ""}
+            ${o.status === "sem-produto" ? `<p class="small">Não deu para identificar o plano deste pedido (produto não configurado). Confira o pedido na Cakto e libere o plano manualmente.</p>` : ""}
+            ${o.status === "pendente-principal" ? `<p class="small">O kit (order bump) chegou antes do pedido principal. Quando o principal for processado, o kit libera sozinho; se o principal não aparecer, confira o pedido na Cakto e libere o material manualmente na aba Usuários.</p>` : ""}
+          </article>`).join("") : `<section class="card"><p style="margin:0">Nenhum pedido da Cakto recebido ainda. Quando um cliente pagar, o pedido aparece aqui e o plano libera sozinho.</p></section>`}
+      </section>`;
+    bind();
+  }
+
+  function bind() {
+    const keep = (id, setter) => {
+      const el = $(`#${id}`);
+      if (el) el.addEventListener("input", () => setter(el.value));
+    };
+    keep("ck-secret", (v) => { secret = v; });
+    keep("ck-password", (v) => { password = v; });
+    keep("ck-pro", (v) => { links.checkoutPro = v; });
+    keep("ck-pro-kit", (v) => { links.checkoutProKit = v; });
+    keep("ck-ultra", (v) => { links.checkoutUltra = v; });
+    keep("ck-ultra-kit", (v) => { links.checkoutUltraKit = v; });
+    keep("ck-prod-pro", (v) => { links.productPro = v; });
+    keep("ck-prod-pro-kit", (v) => { links.productProKit = v; });
+    keep("ck-prod-ultra", (v) => { links.productUltra = v; });
+    keep("ck-prod-ultra-kit", (v) => { links.productUltraKit = v; });
+    const save = $("#ck-save");
+    if (save) save.addEventListener("click", async () => {
+      if (!password) { msg = "Escreva a sua senha de administrador."; isError = true; draw(); return; }
+      save.disabled = true;
+      try {
+        await post("/api/admin/cakto/settings", { ...links, webhookSecret: secret, password });
+        secret = ""; password = "";
+        await renderAdminCakto();
+        toast("Cakto configurada.");
+      } catch (e) { msg = e.message; isError = true; draw(); }
+    });
+  }
+
+  draw();
+}
+
+// ---------- aba Saldo: seção Kiwify (alternativa desativada) ----------
+async function renderAdminKiwify() {
+  const box = $("#admin-kiwify");
+  if (!box) return;
+  let d;
+  let me;
+  try {
+    [d, me] = await Promise.all([api("/api/admin/kiwify"), api("/api/me")]);
+  } catch (e) {
+    box.innerHTML = `<section class="card"><p class="error" role="alert">${esc(e.message)}</p></section>`;
+    return;
+  }
+  const hasPassword = me.user.hasPassword === true;
+  let token = "";
+  let password = "";
+  let links = {
+    checkoutPro: d.checkoutPro, checkoutProKit: d.checkoutProKit,
+    checkoutUltra: d.checkoutUltra, checkoutUltraKit: d.checkoutUltraKit,
+    productPro: d.productPro, productProKit: d.productProKit,
+    productUltra: d.productUltra, productUltraKit: d.productUltraKit,
+  };
+  let msg = "";
+  let isError = false;
+
+  function eventLabel(ev) {
+    return ev === "order_approved" ? "aprovado" : ev === "order_refunded" ? "reembolsado" : ev === "chargeback" ? "chargeback" : ev;
+  }
+
+  function draw() {
+    box.innerHTML = `
+      <section class="card">
+        <h2 class="font-display">Pagamento pela Kiwify (antigo)</h2>
+        ${d.configured
+          ? `<p class="ok-msg" role="status">Kiwify configurada: checkout e webhook com segredo ${esc(d.tokenHint || "")}.</p>`
+          : `<p class="error" role="alert">Kiwify ainda não configurada: sem os links de checkout e o segredo do webhook, ninguém consegue pagar. Preencha abaixo.</p>`}
+        <p class="small">A Kiwify não é mais o pagamento do WebHunter (agora é a Cakto, na seção acima). Esta parte fica guardada como alternativa desativada: o webhook continua funcionando se alguém pagar por um link antigo, mas a tela de pagamento não mostra mais a Kiwify. O dinheiro fica no saldo da Kiwify e o saque é feito no painel da Kiwify (Financeiro → Dados bancários), via Pix para a sua conta — não dá para sacar por aqui. Vendas no Pix liberam para saque em 2 dias corridos; cada saque custa R$ 3,67.</p>
+        <p class="small">URL do webhook para cadastrar na Kiwify (Apps → Webhooks → Criar Webhook, gatilhos compra_aprovada, compra_reembolsada e chargeback):<br><code class="k">${esc(d.webhookUrl || "Defina o endereço público do site (PUBLIC_URL) para gerar a URL.")}</code></p>
+      </section>
+      <section class="card">
+        <h3 class="font-display">Configurar a Kiwify</h3>
+        <p class="small">Links de checkout dos produtos (aba Links de cada produto na Kiwify) e o segredo do webhook. O segredo fica guardado só no servidor e nunca aparece inteiro aqui.</p>
+        <label for="kw-token">Segredo (token) do webhook</label>
+        <input type="password" id="kw-token" autocomplete="off" maxlength="500" placeholder="Token longo e aleatório cadastrado no webhook" value="${esc(token)}">
+        <label for="kw-pro">Checkout do Pro (R$ 19,90)</label>
+        <input type="text" id="kw-pro" maxlength="500" placeholder="https://pay.kiwify.com.br/..." value="${esc(links.checkoutPro)}">
+        <label for="kw-pro-kit">Checkout do Pro + material (R$ 29,90) — opcional</label>
+        <input type="text" id="kw-pro-kit" maxlength="500" placeholder="https://pay.kiwify.com.br/... (se não tiver, o kit entra como order bump)" value="${esc(links.checkoutProKit)}">
+        <label for="kw-ultra">Checkout do Ultra (R$ 34,90)</label>
+        <input type="text" id="kw-ultra" maxlength="500" placeholder="https://pay.kiwify.com.br/..." value="${esc(links.checkoutUltra)}">
+        <label for="kw-ultra-kit">Checkout do Ultra + material (R$ 44,90) — opcional</label>
+        <input type="text" id="kw-ultra-kit" maxlength="500" placeholder="https://pay.kiwify.com.br/... (se não tiver, o kit entra como order bump)" value="${esc(links.checkoutUltraKit)}">
+        <label for="kw-prod-pro">ID do produto Pro — opcional</label>
+        <input type="text" id="kw-prod-pro" maxlength="200" placeholder="ID do produto na Kiwify (para identificar o plano no webhook)" value="${esc(links.productPro)}">
+        <label for="kw-prod-pro-kit">ID do produto Pro + material — opcional</label>
+        <input type="text" id="kw-prod-pro-kit" maxlength="200" value="${esc(links.productProKit)}">
+        <label for="kw-prod-ultra">ID do produto Ultra — opcional</label>
+        <input type="text" id="kw-prod-ultra" maxlength="200" value="${esc(links.productUltra)}">
+        <label for="kw-prod-ultra-kit">ID do produto Ultra + material — opcional</label>
+        <input type="text" id="kw-prod-ultra-kit" maxlength="200" value="${esc(links.productUltraKit)}">
+        <label for="kw-password">Sua senha de administrador</label>
+        <input type="password" id="kw-password" autocomplete="current-password" maxlength="72" value="${esc(password)}">
+        ${msg ? `<p class="${isError ? "error" : "ok-msg"}" role="${isError ? "alert" : "status"}">${esc(msg)}</p>` : ""}
+        <button type="button" class="btn btn-green" id="kw-save" style="width:100%" ${!hasPassword ? "disabled" : ""}>Salvar configuração da Kiwify</button>
+      </section>
+      <section>
+        <h3 class="font-display" style="font-size:18px">Pedidos da Kiwify</h3>
+        ${d.orders.length ? d.orders.map((o) => `
+          <article class="card">
+            <div class="lead-head">
+              <p class="lead-name">${o.tier ? `Plano ${o.tier === "ultra" ? "Ultra" : "Pro"}${o.material ? " + material" : ""}` : "Pedido"} · ${brl(o.totalCents / 100)}</p>
+              <span class="chip ${o.status === "processado" ? "green" : o.status === "sem-conta" || o.status === "sem-produto" ? "amber" : ""}">${esc(o.status)}</span>
+            </div>
+            <p class="small muted" style="margin:4px 0">Pedido ${esc(o.orderId.slice(0, 13))}… · ${esc(eventLabel(o.eventType))} · ${esc(fmtDate(o.createdAt))}</p>
+            ${o.status === "sem-conta" ? `<p class="small">O comprador pagou com um e-mail diferente da conta dele. Confira o pedido na Kiwify e libere o plano manualmente na aba Pagamentos ou Usuários.</p>` : ""}
+            ${o.status === "sem-produto" ? `<p class="small">Não deu para identificar o plano deste pedido (produto não configurado). Confira o pedido na Kiwify e libere o plano manualmente.</p>` : ""}
+          </article>`).join("") : `<section class="card"><p style="margin:0">Nenhum pedido da Kiwify recebido ainda. Quando um cliente pagar, o pedido aparece aqui e o plano libera sozinho.</p></section>`}
+      </section>`;
+    bind();
+  }
+
+  function bind() {
+    const keep = (id, setter) => {
+      const el = $(`#${id}`);
+      if (el) el.addEventListener("input", () => setter(el.value));
+    };
+    keep("kw-token", (v) => { token = v; });
+    keep("kw-password", (v) => { password = v; });
+    keep("kw-pro", (v) => { links.checkoutPro = v; });
+    keep("kw-pro-kit", (v) => { links.checkoutProKit = v; });
+    keep("kw-ultra", (v) => { links.checkoutUltra = v; });
+    keep("kw-ultra-kit", (v) => { links.checkoutUltraKit = v; });
+    keep("kw-prod-pro", (v) => { links.productPro = v; });
+    keep("kw-prod-pro-kit", (v) => { links.productProKit = v; });
+    keep("kw-prod-ultra", (v) => { links.productUltra = v; });
+    keep("kw-prod-ultra-kit", (v) => { links.productUltraKit = v; });
+    const save = $("#kw-save");
+    if (save) save.addEventListener("click", async () => {
+      if (!password) { msg = "Escreva a sua senha de administrador."; isError = true; draw(); return; }
+      save.disabled = true;
+      try {
+        await post("/api/admin/kiwify/settings", { ...links, webhookToken: token, password });
+        token = ""; password = "";
+        await renderAdminKiwify();
+        toast("Kiwify configurada.");
+      } catch (e) { msg = e.message; isError = true; draw(); }
+    });
+  }
+
+  draw();
+}
+
 // ---------- aba Saldo (Mercado Pago) do administrador ----------
 
 const MP_TOKEN_GUIDE_HTML = `
@@ -1850,8 +1950,7 @@ async function renderAdminSaldo() {
         ${noPasswordCard}
         <section class="card">
           <h2 class="font-display">Mercado Pago não conectado</h2>
-          <p class="small">Sem o Access Token, o dinheiro das vendas não cai em um saldo aqui dentro e o saque com Pix não funciona. O fluxo manual continua valendo: o cliente paga na sua chave Pix direta e você confirma na aba Pagamentos.</p>
-          <p class="small">Com o Mercado Pago conectado, a tela de pagamento gera o Pix pela API (QR Code e copia e cola), o plano do cliente libera sozinho quando o Mercado Pago confirma, e o saldo das vendas aparece aqui para você sacar com Pix.</p>
+          <p class="small">O Mercado Pago não é mais o pagamento do WebHunter (agora é a Cakto, na seção acima). Esta parte fica guardada como alternativa: se o Mercado Pago for conectado de novo, o saldo e o saque com Pix voltam a funcionar por aqui. O fluxo manual continua valendo na aba Pagamentos.</p>
         </section>
         ${MP_TOKEN_GUIDE_HTML}
         <section class="card">
@@ -1869,7 +1968,7 @@ async function renderAdminSaldo() {
     box.innerHTML = `
       ${noPasswordCard}
       <section class="card">
-        <h2 class="font-display">Saldo no Mercado Pago</h2>
+        <h2 class="font-display">Saldo no Mercado Pago (antigo)</h2>
         ${d.balanceCents !== null ? `
           <p style="font-size:28px;font-weight:900;margin:6px 0">${brl(d.balanceCents / 100)}</p>
           <p class="small muted">Disponível para saque: ${brl((d.availableCents ?? 0) / 100)}${d.unavailableCents !== null && d.unavailableCents > 0 ? ` · a liberar: ${brl(d.unavailableCents / 100)}` : ""}</p>
@@ -2053,7 +2152,9 @@ async function screenAdmin(tab) {
     else if (tab === "usuarios") await renderAdminUsers(content);
     else if (tab === "suporte") await renderAdminSupport(content);
     else if (tab === "saldo") {
-      content.innerHTML = '<div id="admin-saldo"><p class="muted">Carregando o Mercado Pago...</p></div>';
+      content.innerHTML = '<div id="admin-cakto"></div><div id="admin-kiwify"></div><div id="admin-saldo"><p class="muted">Carregando o pagamento...</p></div>';
+      renderAdminCakto();
+      renderAdminKiwify();
       renderAdminSaldo();
     }
   } catch (e) {
@@ -2098,6 +2199,7 @@ async function renderAdminPayments(content) {
       <div class="lead-head">
         <p class="lead-name">${esc(p.payerName || p.userName)}</p>
         <span class="chip ${p.status === "pendente" ? "amber" : p.status === "confirmado" ? "green" : ""}">${esc(p.status)}</span>
+        ${p.source === "cakto" ? '<span class="chip green">Cakto</span>' : p.source === "kiwify" ? '<span class="chip green">Kiwify</span>' : p.source === "mercado-pago" ? '<span class="chip">Mercado Pago</span>' : ""}
       </div>
       <p class="small" style="margin:4px 0">Conta: ${esc(p.userName)} · ${esc(p.userEmail)}</p>
       <p class="small" style="margin:2px 0">Plano ${p.tier === "ultra" ? "Ultra" : "Pro"}${p.material ? " + material Como vender sites com IA" : ""} · <b>${brl(p.totalCents / 100)}</b></p>
