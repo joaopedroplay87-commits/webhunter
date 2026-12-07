@@ -2004,8 +2004,11 @@ route("POST", "/api/admin/kiwify/settings", async (req, res, body) => {
     throw httpError(400, "Senha incorreta. A Kiwify não foi alterada.");
   }
   const clean = (v) => String(v ?? "").trim().slice(0, 500);
+  // Mesmo caso da Cakto: o campo do token fica vazio no formulário, então
+  // campo vazio preserva o token guardado e campo preenchido troca ele.
+  const existing = await loadKiwifySettings();
   const next = {
-    webhookToken: clean(body.webhookToken),
+    webhookToken: clean(body.webhookToken) || existing.webhookToken,
     checkoutPro: clean(body.checkoutPro),
     checkoutProKit: clean(body.checkoutProKit),
     checkoutUltra: clean(body.checkoutUltra),
@@ -2479,8 +2482,14 @@ route("POST", "/api/admin/cakto/settings", async (req, res, body) => {
     throw httpError(400, "Senha incorreta. A Cakto não foi alterada.");
   }
   const clean = (v) => String(v ?? "").trim().slice(0, 500);
+  // O campo do segredo fica vazio no formulário (o servidor só devolve o
+  // final mascarado e o cliente não preenche o campo com o segredo real):
+  // campo vazio preserva o segredo guardado, campo preenchido troca ele.
+  // Sem isso, um salvamento normal apagava o segredo e a Cakto ficava
+  // "não configurada" (aconteceu em 2026-12-07).
+  const existing = await loadCaktoSettings();
   const next = {
-    webhookSecret: clean(body.webhookSecret),
+    webhookSecret: clean(body.webhookSecret) || existing.webhookSecret,
     checkoutPro: clean(body.checkoutPro),
     checkoutProKit: clean(body.checkoutProKit),
     checkoutUltra: clean(body.checkoutUltra),
