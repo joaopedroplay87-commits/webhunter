@@ -591,12 +591,6 @@ async function screenHome() {
         <div><div class="stat-num">${d.interested}</div><div class="stat-label">interessados</div></div>
         <div><div class="stat-num">${d.closed}</div><div class="stat-label">fechados</div></div>
       </div>
-    </section>
-    <section class="card">
-      <h2 class="font-display">Buscar por segmento</h2>
-      <div class="chips">
-        ${d.segments.map((s) => `<button type="button" class="chip-btn" data-seg="${esc(s.name)}">${esc(s.name)}</button>`).join("")}
-      </div>
     </section>`;
   const pixBtn = $("#home-pix");
   if (pixBtn) pixBtn.addEventListener("click", openPix);
@@ -604,9 +598,6 @@ async function screenHome() {
   if (homeSearch) homeSearch.addEventListener("click", () => go("buscar"));
   const homeLeads = $("#home-leads");
   if (homeLeads) homeLeads.addEventListener("click", () => go("leads"));
-  root().querySelectorAll("[data-seg]").forEach((b) =>
-    b.addEventListener("click", () => go(`buscar:${b.getAttribute("data-seg")}`)),
-  );
 }
 
 // Os 27 estados na ordem das UFs, como aparecem na lista do seletor de Estado
