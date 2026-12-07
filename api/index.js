@@ -6,13 +6,14 @@
 // DATABASE_URL (veja o GUIA-PUBLICACAO.md).
 import { handleRequest } from "../server/handler.mjs";
 
-// Desligar o parse automático de corpo da Vercel: sem isso, o corpo JSON
-// chega pré-analisado como objeto em req.body e o corpo cru se perde — e
-// os webhooks da Cakto (HMAC-SHA256) e da Kiwify (HMAC-SHA1) validam a
-// assinatura sobre os bytes exatos recebidos (req.rawBody). Com o parse
-// ligado, TODO webhook JSON era recusado com 401 antes mesmo de conferir
-// a assinatura. Com ele desligado, o corpo chega como fluxo e o readBody
-// em server/handler.mjs lê os bytes crus e guarda em req.rawBody.
+// Aviso: `api.bodyParser: false` NÃO desliga o parse automático de corpo
+// neste projeto — o @vercel/node 36 não implementa essa opção no
+// builder/launcher, então ela é ignorada e o corpo JSON continua chegando
+// pré-analisado aqui (foi o que quebrou os webhooks da Cakto/Kiwify com
+// 401). O corpo cru dos webhooks é preservado por outro caminho: o
+// repassador Web-standard em api/cakto/webhook.js lê os bytes exatos com
+// request.text() e os entrega como text/plain em /api/cakto/webhook-raw.
+// Esta exportação fica só como documentação da intenção.
 export const config = { api: { bodyParser: false } };
 
 export default handleRequest;
