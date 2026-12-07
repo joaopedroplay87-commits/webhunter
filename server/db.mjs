@@ -791,12 +791,14 @@ async function seedCatalog(impl, catalog) {
 // ---------------------------------------------------------------------------
 // Sincronização do catálogo: o seed só INSERE as empresas que faltam e
 // nunca atualiza as que já estão no banco. Quando o arquivo muda o
-// website ou o site_status de uma empresa que já existe (por exemplo, uma
-// empresa reclassificada de "site próprio" para "sem site"), só o seed não
-// basta: o banco continuaria com o valor antigo. O sync compara o arquivo
-// com as linhas do catálogo e atualiza SÓ website e site_status das linhas
-// que divergem — nada é apagado, e leads, contas, telefones e todo o resto
-// nunca são tocados. Idempotente: sem mudança no arquivo, nada muda.
+// website, o site_status ou o segmento de uma empresa que já existe (por
+// exemplo, uma empresa reclassificada de "site próprio" para "sem site",
+// ou movida de um balde largo como "Alimentação" para um segmento fino
+// como "Restaurante"), só o seed não basta: o banco continuaria com o
+// valor antigo. O sync compara o arquivo com as linhas do catálogo e
+// atualiza SÓ website, site_status e segment das linhas que divergem —
+// nada é apagado, e leads, contas, telefones e todo o resto nunca são
+// tocados. Idempotente: sem mudança no arquivo, nada muda.
 // A chave é a mesma do seed: place_id quando existe, senão
 // nome+cidade+estado em minúsculas. Só linhas do catálogo
 // (owner_user_id IS NULL). Roda no caminho completo da inicialização,
@@ -821,19 +823,25 @@ async function syncCatalog(impl, catalog) {
     want.set(key, {
       website: c.website ?? null,
       status,
+      segment: c.segment ?? null,
     });
   }
   const rows = await impl.all(
-    "SELECT id, name, city, state, place_id, website, site_status FROM companies WHERE owner_user_id IS NULL",
+    "SELECT id, name, city, state, place_id, website, site_status, segment FROM companies WHERE owner_user_id IS NULL",
   );
   let updated = 0;
   for (const r of rows) {
     const w = want.get(keyOf(r.name, r.city, r.state, r.place_id));
     if (!w) continue; // empresa que saiu do arquivo: não apaga, não toca
-    if ((r.website ?? null) === w.website && r.site_status === w.status) continue;
+    if (
+      (r.website ?? null) === w.website &&
+      r.site_status === w.status &&
+      (r.segment ?? null) === w.segment
+    )
+      continue;
     const result = await impl.run(
-      "UPDATE companies SET website = ?, site_status = ? WHERE id = ?",
-      [w.website, w.status, r.id],
+      "UPDATE companies SET website = ?, site_status = ?, segment = ? WHERE id = ?",
+      [w.website, w.status, w.segment, r.id],
     );
     updated += Number(result?.changes ?? 0);
   }

@@ -232,6 +232,66 @@ function phoneKindOf(phone) {
   return null;
 }
 
+// Telefone que vale para o lead: o número corrigido pelo usuário, se houver,
+// senão o do catálogo.
+function effectivePhone(c, lead) {
+  return lead?.phone_override ?? c.phone;
+}
+
+// Normalização de segmento: caixa, acento e espaço não mudam o segmento
+// ("Auto peças" e "Autopeças" são o mesmo; "Móveis Planejados" e "Móveis
+// planejados" também). Serve para juntar a lista de segmentos e para
+// comparar o segmento pedido na busca com o do catálogo.
+function normalizeSegmentKey(name) {
+  return String(name ?? "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, "");
+}
+
+// Grafia canônica de cada segmento: a mais frequente no catálogo visível
+// (empate: primeira em ordem alfabética). Sem isso, a lista de segmentos
+// mostra o mesmo segmento duas vezes com grafias diferentes.
+function segmentCanonicalMap(companies) {
+  const byKey = new Map();
+  for (const c of companies) {
+    const name = String(c.segment ?? "").trim();
+    if (!name) continue;
+    const key = normalizeSegmentKey(name);
+    if (!key) continue;
+    let entry = byKey.get(key);
+    if (!entry) { entry = new Map(); byKey.set(key, entry); }
+    entry.set(name, (entry.get(name) ?? 0) + 1);
+  }
+  const map = new Map();
+  for (const [key, variants] of byKey) {
+    const best = [...variants.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))[0][0];
+    map.set(key, best);
+  }
+  return map;
+}
+
+function canonicalSegment(name, segMap) {
+  if (!segMap) return name;
+  return segMap.get(normalizeSegmentKey(name)) ?? name;
+}
+
+// Quantos leads com WhatsApp o usuário já revelou: só conta lead descoberto
+// cujo telefone efetivo é celular. Fixo não é lead com WhatsApp e não pode
+// consumir a cota do teste grátis (antes, qualquer lead descoberto contava,
+// e o usuário gastava os 10 leads do teste com empresas de telefone fixo).
+function discoveredMobileCount(companies, leadMap) {
+  const byId = new Map(companies.map((c) => [c.id, c]));
+  let n = 0;
+  for (const lead of leadMap.values()) {
+    if (!lead.discovered_at) continue;
+    const c = byId.get(lead.company_id);
+    if (phoneKindOf(effectivePhone(c ?? {}, lead)) === "mobile") n++;
+  }
+  return n;
+}
+
 function publicUser(u) {
   return { id: u.id, name: u.name, email: u.email, isAdmin: u.is_admin === 1 };
 }
@@ -248,12 +308,12 @@ async function leadsByUser(userId) {
   return new Map(rows.map((l) => [l.company_id, l]));
 }
 
-function mergeCompany(c, lead) {
+function mergeCompany(c, lead, segMap) {
   const phone = lead?.phone_override ?? c.phone;
   return {
     id: c.id,
     name: c.name,
-    segment: c.segment,
+    segment: canonicalSegment(c.segment, segMap),
     address: c.address,
     phone,
     website: c.website,
@@ -875,11 +935,12 @@ route("GET", "/api/dashboard", async (req, res) => {
   const { user } = await requireUser(req);
   const companies = await visibleCompanies(user.id);
   const leadMap = await leadsByUser(user.id);
-  const merged = companies.map((c) => mergeCompany(c, leadMap.get(c.id)));
-  const segMap = new Map();
+  const segMap = segmentCanonicalMap(companies);
+  const merged = companies.map((c) => mergeCompany(c, leadMap.get(c.id), segMap));
+  const segCounts = new Map();
   const cityMap = new Map();
   for (const c of merged) {
-    segMap.set(c.segment, (segMap.get(c.segment) ?? 0) + 1);
+    segCounts.set(c.segment, (segCounts.get(c.segment) ?? 0) + 1);
     const key = `${c.city}|${c.state}`;
     // Sem contagem por cidade: a tela Buscar usa a lista só para escolher
     // onde procurar, e a quantidade de empresas de cada cidade não aparece
@@ -919,10 +980,10 @@ route("GET", "/api/dashboard", async (req, res) => {
     sendLimitPerDay: info.sendsPerDay,
     discoveredCount: discoveredLeads.length,
     newLeads7d: discoveredLeads.filter((l) => l.discovered_at >= weekAgo).length,
-    leadsRemaining: isTrial ? Math.max(0, TRIAL_LEADS - discoveredLeads.length) : -1,
+    leadsRemaining: isTrial ? Math.max(0, TRIAL_LEADS - discoveredMobileCount(companies, leadMap)) : -1,
     messagesRemaining: isTrial ? Math.max(0, TRIAL_MESSAGES - sends.length) : -1,
     responded: merged.filter((c) => c.status === "respondeu" || c.status === "interessado" || c.status === "fechado").length,
-    segments: [...segMap.entries()].map(([name, count]) => ({ name, count })).sort((a, b) => b.count - a.count),
+    segments: [...segCounts.entries()].map(([name, count]) => ({ name, count })).sort((a, b) => b.count - a.count),
     cities: [...cityMap.values()].sort((a, b) => a.state.localeCompare(b.state) || a.name.localeCompare(b.name)),
   });
 });
@@ -949,18 +1010,26 @@ route("POST", "/api/search-preview", async (req, res, body) => {
   }
   const companies = await visibleCompanies(user.id);
   const leadMap = await leadsByUser(user.id);
-  const discoveredCount = [...leadMap.values()].filter((l) => l.discovered_at).length;
+  const discoveredCount = discoveredMobileCount(companies, leadMap);
   let allowed = 10;
   if (isTrial) allowed = Math.min(allowed, Math.max(0, TRIAL_LEADS - discoveredCount));
+  const segKeys = new Set(segments.map(normalizeSegmentKey));
+  // Lead é empresa SEM site ou com site fraco, com celular: empresa com site
+  // próprio não é lead (o produto é achar quem não tem site ou tem site
+  // muito ruim) e telefone fixo não é lead com WhatsApp. As duas regras
+  // valem também para a busca de verdade abaixo.
   const matching = companies
     .filter((c) => !city || c.city === city)
     .filter((c) => !state || c.state === state)
-    .filter((c) => segments.length === 0 || segments.includes(c.segment));
+    .filter((c) => segments.length === 0 || segKeys.has(normalizeSegmentKey(c.segment)))
+    .filter((c) => c.site_status === "sem site" || c.site_status === "site fraco");
   const alreadySaved = matching.filter((c) => leadMap.get(c.id)?.discovered_at).length;
   const noMobileNew = matching.filter(
-    (c) => !leadMap.get(c.id)?.discovered_at && phoneKindOf(c.phone) !== "mobile",
+    (c) => !leadMap.get(c.id)?.discovered_at && phoneKindOf(effectivePhone(c, leadMap.get(c.id))) !== "mobile",
   ).length;
-  const newAvailable = matching.filter((c) => !leadMap.get(c.id)?.discovered_at).length;
+  const newAvailable = matching.filter(
+    (c) => !leadMap.get(c.id)?.discovered_at && phoneKindOf(effectivePhone(c, leadMap.get(c.id))) === "mobile",
+  ).length;
   sendJson(res, 200, {
     matching: matching.length,
     wouldFind: Math.min(newAvailable, allowed),
@@ -989,26 +1058,34 @@ route("POST", "/api/search", async (req, res, body) => {
   }
   const companies = await visibleCompanies(user.id);
   const leadMap = await leadsByUser(user.id);
-  const discoveredCount = [...leadMap.values()].filter((l) => l.discovered_at).length;
+  const discoveredCount = discoveredMobileCount(companies, leadMap);
   let allowed = limit;
   let cappedByTrial = false;
   if (isTrial) {
     allowed = Math.min(allowed, Math.max(0, TRIAL_LEADS - discoveredCount));
     if (allowed < limit) cappedByTrial = true;
   }
+  const segKeys = new Set(segments.map(normalizeSegmentKey));
+  // Só vira lead empresa sem site ou com site fraco E com celular: site
+  // próprio não entra em buscas novas e fixo não consome a cota de leads
+  // com WhatsApp (a cota conta só leads com celular, como
+  // discoveredMobileCount acima).
   const candidates = companies
     .filter((c) => !leadMap.get(c.id)?.discovered_at)
     .filter((c) => !city || c.city === city)
     .filter((c) => !state || c.state === state)
-    .filter((c) => segments.length === 0 || segments.includes(c.segment));
+    .filter((c) => segments.length === 0 || segKeys.has(normalizeSegmentKey(c.segment)))
+    .filter((c) => c.site_status === "sem site" || c.site_status === "site fraco")
+    .filter((c) => phoneKindOf(effectivePhone(c, leadMap.get(c.id))) === "mobile");
   const picked = candidates.slice(0, allowed);
   const now = Date.now();
   const found = [];
+  const segMap = segmentCanonicalMap(companies);
   for (const c of picked) {
     const existing = leadMap.get(c.id);
     if (existing) {
       await run("UPDATE user_leads SET discovered_at = ?, updated_at = ? WHERE id = ?", [now, now, existing.id]);
-      found.push(mergeCompany(c, { ...existing, discovered_at: now }));
+      found.push(mergeCompany(c, { ...existing, discovered_at: now }, segMap));
     } else {
       const insertInfo = await run(
         "INSERT INTO user_leads (user_id, company_id, discovered_at, updated_at) VALUES (?, ?, ?, ?)",
@@ -1016,7 +1093,7 @@ route("POST", "/api/search", async (req, res, body) => {
         { returningId: true },
       );
       const row = await get("SELECT * FROM user_leads WHERE id = ?", [Number(insertInfo.lastInsertRowid)]);
-      found.push(mergeCompany(c, row));
+      found.push(mergeCompany(c, row, segMap));
     }
   }
   // A busca executada conta 1 no limite do dia do plano, tenha ela
@@ -1048,7 +1125,8 @@ route("GET", "/api/companies", async (req, res, _body, query) => {
   const { user } = await requireUser(req);
   const companies = await visibleCompanies(user.id);
   const leadMap = await leadsByUser(user.id);
-  let merged = companies.map((c) => mergeCompany(c, leadMap.get(c.id)));
+  const segMap = segmentCanonicalMap(companies);
+  let merged = companies.map((c) => mergeCompany(c, leadMap.get(c.id), segMap));
   const q = (query.get("query") ?? "").trim().toLowerCase();
   if (q) {
     merged = merged.filter(
@@ -1062,7 +1140,7 @@ route("GET", "/api/companies", async (req, res, _body, query) => {
   const status = query.get("status") ?? "";
   if (city) merged = merged.filter((c) => c.city === city);
   if (state) merged = merged.filter((c) => c.state === state);
-  if (segment) merged = merged.filter((c) => c.segment === segment);
+  if (segment) merged = merged.filter((c) => normalizeSegmentKey(c.segment) === normalizeSegmentKey(segment));
   if (siteStatus) merged = merged.filter((c) => c.siteStatus === siteStatus);
   if (status) merged = merged.filter((c) => c.status === status);
   if (query.get("onlyWithPhone") === "1") merged = merged.filter((c) => c.phone);
@@ -1070,7 +1148,7 @@ route("GET", "/api/companies", async (req, res, _body, query) => {
   if (query.get("onlyMine") === "1") merged = merged.filter((c) => !c.isReal);
   // Lugares ("Cidade|UF") da busca mais recente da conta que encontrou
   // leads, para a tela de leads deixar essa cidade em primeiro.
-  const lastRow = await get("SELECT places FROM last_searches WHERE user_id = ?", [user.id]);
+  const lastRow = await get("SELECT places, updated_at FROM last_searches WHERE user_id = ?", [user.id]);
   let lastSearchPlaces = [];
   try {
     const parsed = JSON.parse(lastRow?.places ?? "[]");
@@ -1078,7 +1156,10 @@ route("GET", "/api/companies", async (req, res, _body, query) => {
   } catch {
     lastSearchPlaces = [];
   }
-  sendJson(res, 200, { companies: merged, lastSearchPlaces });
+  // Instante (ms) da busca mais recente: o selo "Última busca" só vale para
+  // os leads descobertos nessa busca (mesmo discovered_at), não para todos
+  // os leads da cidade — antes, todo lead da cidade ganhava o selo.
+  sendJson(res, 200, { companies: merged, lastSearchPlaces, lastSearchAt: lastRow?.updated_at ?? null });
 });
 
 route("POST", "/api/leads/:companyId", async (req, res, body, _query, params) => {
