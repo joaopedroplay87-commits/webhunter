@@ -886,8 +886,12 @@ async function screenSearch() {
         // com os leads já salvos na lista. Não para na tela de Buscar — nem
         // quando não achou empresa nova (nesse caso o motivo aparece no topo
         // de Meus leads, em vez de um toast que some em 3 s).
+        // "cappedByTrial" do servidor só quer dizer que a cota do teste
+        // limitou o tamanho desta busca (ex.: 5 restantes de 10), não que o
+        // teste acabou — então a mensagem de "10 leads revelados" só vale
+        // quando o total revelado chegou mesmo a 10.
         if (data.found.length === 0) {
-          leadsNotice = data.cappedByTrial
+          leadsNotice = data.cappedByTrial && data.totalDiscovered >= 10
             ? "Seus 10 leads do teste grátis já foram revelados. Libere o acesso completo com Pix para continuar buscando."
             : "Nenhuma empresa nova com esses filtros. Tente outra cidade ou segmento.";
         }
