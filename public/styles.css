@@ -466,6 +466,7 @@ code.k { background: var(--bg); border: 1px solid var(--border); border-radius: 
 .lp-faq details p { margin: 10px 0 0; }
 
 .lp-shot { background: #0e2a42; border: 1px solid #1e425f; border-radius: 14px; padding: 14px; margin: 0; }
+.lp-shot img { width: 100%; height: auto; display: block; border-radius: 10px; border: 1px solid #1e425f; }
 .lp-shot-bar { height: 12px; width: 44%; background: #22c55e; border-radius: 999px; margin-bottom: 14px; }
 .lp-skel { height: 10px; background: #1e425f; border-radius: 999px; margin-top: 8px; }
 .lp-shot figcaption { color: #b9cbd9; font-size: 14px; margin-top: 14px; }
