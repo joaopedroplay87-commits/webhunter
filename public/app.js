@@ -1372,6 +1372,10 @@ function maskCelular(value) {
 
 const PLAN_PRICES = { pro: 19.9, ultra: 34.9 };
 const MATERIAL_PRICE = 10;
+// Taxa de serviço da Cakto no Pix (R$ 0,99 em todos os checkouts, conferida
+// ao vivo em 2026-12-07). Só aparece no total exibido aqui: não entra no
+// preço do plano no servidor nem na liberação pelo webhook.
+const CAKTO_PIX_FEE = 0.99;
 
 // Pagamento pela Cakto: o cliente escolhe o plano aqui e paga no checkout
 // da Cakto (o Pix é recebido no nome da Cakto, não no nome pessoal do
@@ -1393,7 +1397,7 @@ async function openPix() {
     "Acompanhamento de quem foi contatado e respondeu",
     "Suporte dentro do app",
   ];
-  const total = () => PLAN_PRICES[tier] + (material ? MATERIAL_PRICE : 0);
+  const total = () => PLAN_PRICES[tier] + (material ? MATERIAL_PRICE : 0) + CAKTO_PIX_FEE;
 
   function render() {
     const planName = tier === "ultra" ? "Ultra" : "Pro";
@@ -1419,6 +1423,7 @@ async function openPix() {
           </label>
         </div>
         <p style="font-weight:800;font-size:18px">Total no Pix: ${brl(total())}</p>
+        <p class="small muted" style="margin:4px 0 0">Inclui a taxa de serviço de ${brl(CAKTO_PIX_FEE)} da Cakto no Pix.</p>
         <div class="row">
           <button type="button" class="btn btn-ghost" data-close>Fechar</button>
           <button type="button" class="btn btn-green" id="pix-continue">Continuar</button>
@@ -1431,6 +1436,7 @@ async function openPix() {
           <h3 class="font-display" style="margin:0 0 6px">Plano ${planName}</h3>
           <ul class="small" style="margin:0;padding-left:18px">${benefits().map((b) => `<li>${esc(b)}</li>`).join("")}</ul>
           <p style="font-weight:800;font-size:18px;margin:10px 0 0">Total no Pix: ${brl(total())}</p>
+        <p class="small muted" style="margin:4px 0 0">Inclui a taxa de serviço de ${brl(CAKTO_PIX_FEE)} da Cakto no Pix.</p>
         </div>
         <div class="card" style="margin-top:12px">
           <h3 class="font-display" style="margin:0 0 6px">Pagar com a Cakto</h3>
