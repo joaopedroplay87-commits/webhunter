@@ -879,18 +879,15 @@ async function screenSearch() {
       clearInterval(timer);
       try {
         const data = await post("/api/search", { city, state, segments: [...chosen], limit: Math.max(1, step) });
+        // Terminou de buscar (ou parou no meio): vai direto para Meus leads,
+        // com os leads já salvos na lista. Não para na tela de Buscar — nem
+        // quando não achou empresa nova (nesse caso avisa com um toast).
         if (data.found.length === 0) {
-          progressBox.hidden = true;
-          formWrap.hidden = false;
-          const box = $("#search-results");
-          box.innerHTML = `<section class="card"><p style="margin:0">${data.cappedByTrial
+          toast(data.cappedByTrial
             ? "Seus 10 leads do teste grátis já foram revelados. Libere o acesso completo com Pix para continuar buscando."
-            : "Nenhuma empresa nova com esses filtros. Tente outra cidade ou segmento."}</p></section>`;
-        } else {
-          // Terminou de buscar (ou parou no meio): vai direto para Meus leads,
-          // com os leads já salvos na lista. Não para na tela de Buscar.
-          go("leads");
+            : "Nenhuma empresa nova com esses filtros. Tente outra cidade ou segmento.");
         }
+        go("leads");
       } catch (e) {
         progressBox.hidden = true;
         formWrap.hidden = false;
