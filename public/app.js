@@ -289,6 +289,7 @@ const MENU = [
     { id: "buscar", label: "Buscar leads", icon: IC.search },
     { id: "leads", label: "Meus leads", icon: IC.users },
     { id: "comousar", label: "Como usar", icon: IC.book },
+    { id: "planos", label: "Planos", icon: IC.card },
   ]},
   { section: "Comunicação", items: [
     { id: "mensagens", label: "Mensagens", icon: IC.mail },
@@ -316,10 +317,18 @@ const BOTTOM = [
   { id: "inicio", label: "Início", icon: IC.home },
   { id: "buscar", label: "Buscar", icon: IC.search },
   { id: "leads", label: "Leads", icon: IC.users },
+  { id: "planos", label: "Planos", icon: IC.card },
   { id: "conversas", label: "Conversas", icon: IC.chat },
 ];
 
 function go(target) {
+  // "Planos" não é uma tela: abre o modal de planos/pagamento que já
+  // existe (o mesmo do botão "Liberar acesso completo com Pix").
+  if (target === "planos") {
+    $("#drawer-wrap").hidden = true;
+    openPix();
+    return;
+  }
   if (target.startsWith("buscar:")) {
     segmentParam = target.slice("buscar:".length);
     screen = "buscar";
@@ -346,7 +355,7 @@ function renderShell() {
       <div class="avatar" aria-hidden="true">${esc((user?.name || "?").slice(0, 1).toUpperCase())}</div>
       <div style="flex:1;min-width:0">
         <div style="font-weight:800;text-transform:uppercase;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(user?.name || "")}</div>
-        <div class="muted small" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(user?.email || "")}</div>
+        <div class="muted small" style="word-break:break-all;line-height:1.35">${esc(user?.email || "")}</div>
       </div>
       <button type="button" class="logout" id="logout-btn">Sair</button>
     </div>`;
@@ -1020,7 +1029,10 @@ async function screenConversations() {
   for (const h of historyData.entries) {
     if (h.companyId && !lastByCompany.has(h.companyId)) lastByCompany.set(h.companyId, h);
   }
-  const base = companiesData.companies.filter((c) => c.discovered && CONVERSATION_STATUSES.includes(c.status));
+  // Só é conversa quem tem envio de verdade no Histórico: marcar
+  // "Contatado" à mão, sem enviar nada, não cria conversa nem conta como
+  // enviado (o Histórico já faz certo; o Início também conta só o send_log).
+  const base = companiesData.companies.filter((c) => c.discovered && CONVERSATION_STATUSES.includes(c.status) && lastByCompany.has(c.id));
   root().innerHTML = `
     <p class="muted small" style="margin-top:0">O que foi enviado para cada lead e o que ele respondeu.</p>
     <section class="card">
@@ -1436,7 +1448,7 @@ async function openPix() {
           <h3 class="font-display" style="margin:0 0 6px">Plano ${planName}</h3>
           <ul class="small" style="margin:0;padding-left:18px">${benefits().map((b) => `<li>${esc(b)}</li>`).join("")}</ul>
           <p style="font-weight:800;font-size:18px;margin:10px 0 0">Total no Pix: ${brl(total())}</p>
-        <p class="small muted" style="margin:4px 0 0">Inclui a taxa de serviço de ${brl(CAKTO_PIX_FEE)} da Cakto no Pix.</p>
+          <p class="small muted" style="margin:4px 0 0">Inclui a taxa de serviço de ${brl(CAKTO_PIX_FEE)} da Cakto no Pix.</p>
         </div>
         <div class="card" style="margin-top:12px">
           <h3 class="font-display" style="margin:0 0 6px">Pagar com a Cakto</h3>
@@ -1531,9 +1543,10 @@ async function screenAccount() {
         <input type="email" id="set-email" maxlength="120" value="${esc(settings.supportEmail)}" placeholder="suporte@suaempresa.com.br">
         <label for="set-wa">WhatsApp de suporte</label>
         <input type="tel" id="set-wa" maxlength="30" value="${esc(settings.supportWhatsapp ? fmtPhone(settings.supportWhatsapp) : "")}" placeholder="31 99999-9999">
-        <label for="set-pix">Sua chave Pix</label>
-        <input type="text" id="set-pix" maxlength="140" value="${esc(settings.pixKey)}" placeholder="CPF, e-mail, celular ou chave aleatória">
-        <p class="hint">É a chave que aparece na tela de pagamento para seus clientes pagarem o plano. Enquanto estiver vazia, nenhuma chave é mostrada.</p>
+        ${me.user.isAdmin ? `
+        <label for="set-pix">Chave Pix do saque</label>
+        <input type="text" id="set-pix" maxlength="140" value="${esc(settings.pixKey)}" placeholder="CPF, e-mail, celular ou chave aleatória" readonly>
+        <p class="hint">É para esta chave que vão os saques do saldo (Administrador → Saldo → Sacar com Pix). Ela não aparece para os compradores. A troca só acontece lá, com a sua senha.</p>` : ""}
         <p id="set-msg" class="small" role="status"></p>
         <button type="submit" class="btn btn-green">Salvar configurações</button>
       </form>
@@ -1573,7 +1586,9 @@ async function screenAccount() {
         businessName: $("#set-business").value,
         supportEmail: $("#set-email").value,
         supportWhatsapp: $("#set-wa").value,
-        pixKey: $("#set-pix").value,
+        // O campo da chave Pix só existe para o administrador; sem ele,
+        // manda a chave guardada como está, sem apagar nada.
+        pixKey: $("#set-pix") ? $("#set-pix").value : settings.pixKey,
       });
       msg.innerHTML = '<span class="ok-msg">Configurações salvas.</span>';
     } catch (e2) { msg.innerHTML = `<span class="error">${esc(e2.message)}</span>`; }
