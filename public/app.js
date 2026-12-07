@@ -1518,14 +1518,29 @@ async function openPix() {
     const mpCopy = $("#mp-copy");
     if (mpCopy) mpCopy.addEventListener("click", async () => {
       if (!mpCharge) return;
+      let ok = false;
       try {
-        await navigator.clipboard.writeText(mpCharge.qrCode);
-        mpCopied = true;
-        render();
-      } catch {
-        mpError = "Não foi possível copiar. Selecione o código e copie manualmente.";
-        render();
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          await navigator.clipboard.writeText(mpCharge.qrCode);
+          ok = true;
+        }
+      } catch { ok = false; }
+      if (!ok) {
+        try {
+          const ta = document.createElement("textarea");
+          ta.value = mpCharge.qrCode;
+          ta.style.position = "fixed";
+          ta.style.opacity = "0";
+          document.body.appendChild(ta);
+          ta.focus();
+          ta.select();
+          ok = document.execCommand("copy");
+          ta.remove();
+        } catch { ok = false; }
       }
+      if (ok) { mpCopied = true; mpError = ""; }
+      else { mpError = "Não foi possível copiar automaticamente. Toque no código, selecione tudo e copie manualmente."; }
+      render();
     });
     const mpCheck = $("#mp-check");
     if (mpCheck) mpCheck.addEventListener("click", async () => {
