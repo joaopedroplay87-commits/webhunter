@@ -2281,7 +2281,12 @@ async function processCaktoEvent(data, orderId, eventType, settings, now) {
   return "ignorado";
 }
 
-route("POST", "/api/cakto/webhook", async (req, res, body, _query) => {
+// Handler do webhook da Cakto, registrado nas duas rotas abaixo: a pública
+// (/api/cakto/webhook) e a interna (/api/cakto/webhook-raw). A rota -raw
+// existe porque o repassador Web-standard (api/cakto/webhook.js) precisa
+// entregar os bytes exatos sem cair em loop nele mesmo; a verificação HMAC
+// é a mesma nas duas rotas.
+async function handleCaktoWebhook(req, res, body, _query) {
   await ensurePaymentRequestsSourceColumn();
   const settings = await loadCaktoSettings();
   const secret = settings.webhookSecret || "";
@@ -2346,7 +2351,10 @@ route("POST", "/api/cakto/webhook", async (req, res, body, _query) => {
     }
   }
   return sendJson(res, 200, { ok: true });
-});
+}
+
+route("POST", "/api/cakto/webhook", handleCaktoWebhook);
+route("POST", "/api/cakto/webhook-raw", handleCaktoWebhook);
 
 route("GET", "/api/admin/cakto", async (req, res) => {
   await requireAdmin(req);
