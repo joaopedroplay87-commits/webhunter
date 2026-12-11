@@ -351,6 +351,135 @@ function companiesUsedInPeriod(info, companies, leadMap) {
   return discoveredMobileCountSince(companies, leadMap, info.periodStart ?? 0);
 }
 
+// ---------- motor de evolução: missões, créditos e leads extras ----------
+// O usuário completa missões do dia a dia e ganha créditos; cada 3
+// créditos viram 1 lead extra, que soma à cota (teste grátis ou plano
+// pago) sem furar as outras regras. Teto de 9 créditos por dia e 20 por
+// mês. Missões: "lista" (revelar 10 empresas com celular num dia, +3) e
+// "funil" (5 mudanças de etapa ou leads adicionados num dia, +6).
+const EVOLUTION_DAY_CREDITS_LIMIT = 9;
+const EVOLUTION_MONTH_CREDITS_LIMIT = 20;
+const EVOLUTION_CREDITS_PER_EXTRA_LEAD = 3;
+const FEEDBACK_BONUS_LEADS = 10;
+const FEEDBACK_BONUS_MIN_CHARS = 20;
+const EVOLUTION_MISSIONS = [
+  { id: "lista", title: "Monte uma lista utilizável", hint: "Revele 10 empresas com celular em um dia", target: 10, reward: 3 },
+  { id: "funil", title: "Mantenha o funil vivo", hint: "5 mudanças de etapa no CRM ou leads adicionados em um dia", target: 5, reward: 6 },
+];
+
+function localDayKey(ms = Date.now()) {
+  const d = new Date(ms);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+
+function localMonthKey(ms = Date.now()) {
+  const d = new Date(ms);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
+}
+
+async function getEvolution(userId) {
+  let row = await get("SELECT * FROM evolution WHERE user_id = ?", [userId]);
+  if (!row) {
+    await run("INSERT INTO evolution (user_id) VALUES (?)", [userId]);
+    row = await get("SELECT * FROM evolution WHERE user_id = ?", [userId]);
+  }
+  return row;
+}
+
+async function saveEvolution(row) {
+  await run(
+    "UPDATE evolution SET credits = ?, extra_leads = ?, credits_day = ?, credits_earned_today = ?, credits_month = ?, credits_earned_month = ?, feedback_bonus_granted = ? WHERE user_id = ?",
+    [
+      row.credits, row.extra_leads, row.credits_day, row.credits_earned_today,
+      row.credits_month, row.credits_earned_month, row.feedback_bonus_granted, row.user_id,
+    ],
+  );
+}
+
+// Calcula o progresso das missões de hoje e concede os créditos de cada
+// missão completa uma única vez por dia (mission_grants trava a repetição
+// no próprio banco). Os tetos de 9 créditos por dia e 20 por mês são
+// conferidos a partir dos grants já registrados, então uma concessão
+// bloqueada pelo teto mensal não é registrada e não é concedida depois.
+// Na concessão, os créditos viram leads extras na hora: cada 3 créditos
+// viram 1 lead extra. Devolve a linha de evolução atualizada e as missões
+// com progresso e conclusão de hoje.
+async function checkMissions(user) {
+  const today = localDayKey();
+  const month = localMonthKey();
+  const row = await getEvolution(user.id);
+  if (row.credits_day !== today) {
+    row.credits_day = today;
+    row.credits_earned_today = 0;
+  }
+  if (row.credits_month !== month) {
+    row.credits_month = month;
+    row.credits_earned_month = 0;
+  }
+  // Créditos já ganhos hoje e neste mês, pela tabela de concessões: é a
+  // fonte da verdade dos tetos, e não só os contadores da linha.
+  const earnedToday = Number(
+    (await get("SELECT COALESCE(SUM(credits), 0) AS n FROM mission_grants WHERE user_id = ? AND day = ?", [user.id, today]))?.n ?? 0,
+  );
+  const earnedMonth = Number(
+    (await get("SELECT COALESCE(SUM(credits), 0) AS n FROM mission_grants WHERE user_id = ? AND day LIKE ?", [user.id, `${month}%`]))?.n ?? 0,
+  );
+  row.credits_earned_today = earnedToday;
+  row.credits_earned_month = earnedMonth;
+  // Missão 1: leads com celular revelados hoje (só celular conta, como na
+  // cota do teste grátis; fixo não revela WhatsApp).
+  const now = new Date();
+  const startOfDay = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const companies = await visibleCompanies(user.id);
+  const leadMap = await leadsByUser(user.id);
+  const byId = new Map(companies.map((c) => [c.id, c]));
+  let listaProgress = 0;
+  for (const lead of leadMap.values()) {
+    if (!lead.discovered_at || lead.discovered_at < startOfDay) continue;
+    const c = byId.get(lead.company_id);
+    if (phoneKindOf(effectivePhone(c ?? {}, lead)) === "mobile") listaProgress++;
+  }
+  // Missão 2: mudanças de etapa no CRM ou leads adicionados hoje.
+  const funilProgress = Number(
+    (await get("SELECT COUNT(*) AS n FROM lead_activity WHERE user_id = ? AND created_at >= ?", [user.id, startOfDay]))?.n ?? 0,
+  );
+  const progressById = { lista: listaProgress, funil: funilProgress };
+  const missions = EVOLUTION_MISSIONS.map((m) => ({
+    ...m,
+    progress: Math.min(progressById[m.id], m.target),
+    done: progressById[m.id] >= m.target,
+  }));
+  for (const m of missions) {
+    if (!m.done) continue;
+    const already = await get(
+      "SELECT id FROM mission_grants WHERE user_id = ? AND mission = ? AND day = ?",
+      [user.id, m.id, today],
+    );
+    if (already) continue;
+    if (row.credits_earned_today + m.reward > EVOLUTION_DAY_CREDITS_LIMIT) { m.blocked = "day"; continue; }
+    if (row.credits_earned_month + m.reward > EVOLUTION_MONTH_CREDITS_LIMIT) { m.blocked = "month"; continue; }
+    try {
+      await run(
+        "INSERT INTO mission_grants (user_id, mission, day, credits, created_at) VALUES (?, ?, ?, ?, ?)",
+        [user.id, m.id, today, m.reward, Date.now()],
+      );
+    } catch {
+      continue; // outra chamada concedeu primeiro (UNIQUE): não concede 2x
+    }
+    row.credits += m.reward;
+    row.credits_earned_today += m.reward;
+    row.credits_earned_month += m.reward;
+  }
+  // Conversão automática: cada 3 créditos viram 1 lead extra.
+  const extra = Math.floor((row.credits ?? 0) / EVOLUTION_CREDITS_PER_EXTRA_LEAD);
+  if (extra > 0) {
+    row.credits -= extra * EVOLUTION_CREDITS_PER_EXTRA_LEAD;
+    row.extra_leads = (row.extra_leads ?? 0) + extra;
+  }
+  await saveEvolution(row);
+  return { row, missions };
+}
+
 function publicUser(u) {
   return {
     id: u.id,
@@ -397,6 +526,10 @@ function mergeCompany(c, lead, segMap, showPhone = true) {
     phoneKind: phoneKindOf(phone),
     discovered: !!lead?.discovered_at,
     discoveredAt: lead?.discovered_at ? new Date(lead.discovered_at).toISOString() : null,
+    // CRM: próximo contato (ms) e última atualização do lead, para a visão
+    // em lista ordenar por atualização.
+    nextContact: lead?.next_contact ? new Date(lead.next_contact).toISOString() : null,
+    updatedAt: lead?.updated_at ? new Date(lead.updated_at).toISOString() : null,
   };
 }
 
@@ -1116,8 +1249,143 @@ route("GET", "/api/dashboard", async (req, res) => {
     responded: merged.filter((c) => c.status === "respondeu" || c.status === "interessado" || c.status === "fechado").length,
     segments: [...segCounts.entries()].map(([name, count]) => ({ name, count })).sort((a, b) => b.count - a.count),
     cities: [...cityMap.values()].sort((a, b) => a.state.localeCompare(b.state) || a.name.localeCompare(b.name)),
+    // Motor de Evolução: leads extras já ganhos e ainda não usados. A tela
+    // do Início mostra "+X leads extras" junto ao saldo quando há algum.
+    extraLeads: (await getEvolution(user.id)).extra_leads ?? 0,
   });
 });
+
+// Motor de Evolução: saldo de créditos e leads extras, progresso das
+// missões de hoje e se o bônus de feedback já foi liberado. A chamada
+// confere as missões antes de responder, então uma missão completa hoje
+// já aparece concedida aqui.
+route("GET", "/api/evolution", async (req, res) => {
+  const { user } = await requireUser(req);
+  const { row, missions } = await checkMissions(user);
+  sendJson(res, 200, {
+    credits: row.credits ?? 0,
+    extraLeads: row.extra_leads ?? 0,
+    creditsToday: row.credits_earned_today ?? 0,
+    creditsTodayLimit: EVOLUTION_DAY_CREDITS_LIMIT,
+    creditsMonth: row.credits_earned_month ?? 0,
+    creditsMonthLimit: EVOLUTION_MONTH_CREDITS_LIMIT,
+    feedbackBonusGranted: row.feedback_bonus_granted === 1,
+    missions,
+  });
+});
+
+// ---------- Indique e ganhe ----------
+//
+// Recompensa decidida pelo João: 100 LEADS por indicação (não dias de
+// plano). A recompensa só cai quando o indicado CONFIRMA O PAGAMENTO de
+// um plano — a concessão acontece no webhook da Cakto
+// (grantReferralReward), depois de activatePlanForUser. Isso evita o povo
+// criar várias contas para farmar leads, problema que já existe no teste
+// grátis. A ativação manual do admin NÃO concede recompensa.
+
+const REFERRAL_REWARD_LEADS = 100;
+
+// Código exclusivo do usuário (8 caracteres hex). Cria na hora se o
+// usuário ainda não tiver; se o código colidir com o de outro usuário
+// (UNIQUE), tenta outro.
+async function getOrCreateReferralCode(userId) {
+  const existing = await get("SELECT * FROM referral_codes WHERE user_id = ?", [userId]);
+  if (existing) return existing.code;
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const code = randomBytes(4).toString("hex");
+    try {
+      await run("INSERT INTO referral_codes (user_id, code) VALUES (?, ?)", [userId, code]);
+      return code;
+    } catch {
+      // Código colidiu com outro usuário, ou a linha já foi criada por
+      // outra requisição ao mesmo tempo: lê de novo antes de tentar outro.
+      const again = await get("SELECT * FROM referral_codes WHERE user_id = ?", [userId]);
+      if (again) return again.code;
+    }
+  }
+  throw httpError(500, "Não foi possível gerar seu link agora. Tente de novo.");
+}
+
+route("GET", "/api/referral", async (req, res) => {
+  const { user } = await requireUser(req);
+  const code = await getOrCreateReferralCode(user.id);
+  const clicksRow = await get("SELECT COUNT(*) AS n FROM referral_clicks WHERE code = ?", [code]);
+  const rows = await all(
+    "SELECT r.*, u.name AS referred_name FROM referrals r JOIN users u ON u.id = r.referred_user_id WHERE r.referrer_user_id = ? ORDER BY r.created_at DESC",
+    [user.id],
+  );
+  const paidCount = rows.filter((r) => r.status === "pago").length;
+  sendJson(res, 200, {
+    code,
+    clicks: Number(clicksRow?.n ?? 0),
+    signups: rows.length,
+    paidCount,
+    leadsEarned: paidCount * REFERRAL_REWARD_LEADS,
+    referrals: rows.map((r) => ({
+      name: String(r.referred_name ?? "").split(" ")[0],
+      createdAt: new Date(r.created_at).toISOString(),
+      status: r.status,
+    })),
+  });
+});
+
+// Clique no link de indicação: SEM autenticação (quem clica ainda não tem
+// conta). Código inválido devolve 200 { ok: false } sem revelar nada.
+route("POST", "/api/ref-click", async (req, res, body) => {
+  const code = String(body.code ?? "").trim();
+  if (!code) return sendJson(res, 200, { ok: false });
+  const row = await get("SELECT user_id FROM referral_codes WHERE code = ?", [code]);
+  if (!row) return sendJson(res, 200, { ok: false });
+  await run("INSERT INTO referral_clicks (code, created_at) VALUES (?, ?)", [code, Date.now()]);
+  sendJson(res, 200, { ok: true });
+});
+
+// Resgate do link de indicação: COM autenticação. Um usuário só pode ter
+// um indicador, e não pode usar o próprio link.
+route("POST", "/api/referral/claim", async (req, res, body) => {
+  const { user } = await requireUser(req);
+  const code = String(body.code ?? "").trim();
+  const row = await get("SELECT * FROM referral_codes WHERE code = ?", [code]);
+  if (!row) throw httpError(400, "Link de indicação inválido.");
+  if (row.user_id === user.id) throw httpError(400, "Você não pode usar o seu próprio link de indicação.");
+  const existing = await get("SELECT * FROM referrals WHERE referred_user_id = ?", [user.id]);
+  if (existing) throw httpError(400, "Sua conta já foi indicada por alguém.");
+  try {
+    await run(
+      "INSERT INTO referrals (referrer_user_id, referred_user_id, status, created_at, reward_granted) VALUES (?, ?, 'cadastrado', ?, 0)",
+      [row.user_id, user.id, Date.now()],
+    );
+  } catch {
+    // Corrida com outra requisição: o UNIQUE de referred_user_id travou.
+    const again = await get("SELECT * FROM referrals WHERE referred_user_id = ?", [user.id]);
+    if (again) throw httpError(400, "Sua conta já foi indicada por alguém.");
+    throw httpError(400, "Não foi possível registrar a indicação. Tente de novo.");
+  }
+  sendJson(res, 200, { ok: true });
+});
+
+// Concede a recompensa da indicação quando o indicado paga um plano.
+// Idempotente: só concede se a indicação ainda estiver "cadastrado" — o
+// UPDATE com o status na condição trava a repetição, e os leads extras só
+// somam quando ele realmente mudou a linha. Os leads caem em
+// evolution.extra_leads do indicador (cria a linha dele se não existir),
+// e passam a somar à cota de busca como os extras do Motor de Evolução.
+async function grantReferralReward(paidUserId, now) {
+  const ref = await get(
+    "SELECT * FROM referrals WHERE referred_user_id = ? AND status = 'cadastrado'",
+    [paidUserId],
+  );
+  if (!ref) return false;
+  const updated = await run(
+    "UPDATE referrals SET status = 'pago', paid_at = ?, reward_granted = 1 WHERE id = ? AND status = 'cadastrado'",
+    [now, ref.id],
+  );
+  if (updated.changes === 0) return false;
+  const evo = await getEvolution(ref.referrer_user_id);
+  evo.extra_leads = (evo.extra_leads ?? 0) + REFERRAL_REWARD_LEADS;
+  await saveEvolution(evo);
+  return true;
+}
 
 // Prévia da busca sem gastar cota nem salvar nada: só conta os números
 // reais do cartão de progresso da busca (lugares analisados, já salvos e
@@ -1141,18 +1409,23 @@ route("POST", "/api/search-preview", async (req, res, body) => {
     : (c.site_status === "sem site" || c.site_status === "site fraco");
   const info = planInfoOf(user);
   const isTrial = !info.active;
+  const isAdmin = user.is_admin === 1;
   const companies = await visibleCompanies(user.id);
   const leadMap = await leadsByUser(user.id);
   const discoveredCount = discoveredMobileCount(companies, leadMap);
+  // Motor de Evolução: os leads extras SOMAM à cota (não furam as outras
+  // regras) e a prévia não consome nada. O administrador não tem teto.
+  const extraLeads = isAdmin ? 0 : ((await getEvolution(user.id)).extra_leads ?? 0);
   let allowed = 10;
-  if (isTrial) allowed = Math.min(allowed, Math.max(0, TRIAL_LEADS - discoveredCount));
+  if (isTrial && !isAdmin) allowed = Math.min(allowed, Math.max(0, TRIAL_LEADS - discoveredCount) + extraLeads);
   // Plano pago: a cota é mensal, de empresas com WhatsApp reveladas no
-  // período. Sem saldo, a prévia já barra antes da animação da busca.
-  if (info.active) {
+  // período. Sem saldo (nem extras), a prévia já barra antes da animação
+  // da busca.
+  if (info.active && !isAdmin) {
     const companiesUsed = companiesUsedInPeriod(info, companies, leadMap);
     const remaining = Math.max(0, info.companiesPerPeriod - companiesUsed);
-    if (remaining <= 0) throw httpError(400, planLimitMessage(info));
-    allowed = Math.min(allowed, remaining);
+    if (remaining + extraLeads <= 0) throw httpError(400, planLimitMessage(info));
+    allowed = Math.min(allowed, remaining + extraLeads);
   }
   const segKeys = new Set(segments.map(normalizeSegmentKey));
   // Padrão, lead é empresa SEM site ou com site fraco, com celular: empresa
@@ -1199,23 +1472,31 @@ route("POST", "/api/search", async (req, res, body) => {
     : (c.site_status === "sem site" || c.site_status === "site fraco");
   const info = planInfoOf(user);
   const isTrial = !info.active;
+  const isAdmin = user.is_admin === 1;
   const companies = await visibleCompanies(user.id);
   const leadMap = await leadsByUser(user.id);
   const discoveredCount = discoveredMobileCount(companies, leadMap);
+  // Motor de Evolução: os leads extras SOMAM à cota (teste grátis ou
+  // plano pago). O administrador não tem teto e não usa extras.
+  const evo = isAdmin ? null : await getEvolution(user.id);
+  const extraLeads = evo?.extra_leads ?? 0;
   let allowed = limit;
   let cappedByTrial = false;
-  if (isTrial) {
-    allowed = Math.min(allowed, Math.max(0, TRIAL_LEADS - discoveredCount));
+  let remainingCap = Infinity;
+  if (isTrial && !isAdmin) {
+    remainingCap = Math.max(0, TRIAL_LEADS - discoveredCount);
+    allowed = Math.min(allowed, remainingCap + extraLeads);
     if (allowed < limit) cappedByTrial = true;
   }
   // Plano pago: a cota é mensal, de empresas com WhatsApp reveladas no
-  // período. Bateu o teto, a busca é bloqueada no servidor.
+  // período. Bateu o teto (e sem extras), a busca é bloqueada no servidor.
   let companiesRemaining = -1;
-  if (info.active) {
+  if (info.active && !isAdmin) {
     const companiesUsed = companiesUsedInPeriod(info, companies, leadMap);
     companiesRemaining = Math.max(0, info.companiesPerPeriod - companiesUsed);
-    if (companiesRemaining <= 0) throw httpError(400, planLimitMessage(info));
-    allowed = Math.min(allowed, companiesRemaining);
+    remainingCap = companiesRemaining;
+    if (companiesRemaining + extraLeads <= 0) throw httpError(400, planLimitMessage(info));
+    allowed = Math.min(allowed, companiesRemaining + extraLeads);
   }
   const segKeys = new Set(segments.map(normalizeSegmentKey));
   // Padrão, só vira lead empresa sem site ou com site fraco E com celular:
@@ -1275,6 +1556,14 @@ route("POST", "/api/search", async (req, res, body) => {
   // totalDiscovered é o total de leads COM WHATSAPP revelados: empresa de
   // telefone fixo achada com o filtro "Sem WhatsApp" não entra na conta.
   const mobileFound = found.filter((f) => f.phoneKind === "mobile").length;
+  // Motor de Evolução: o que passou da cota normal foi pago com leads
+  // extras, então desconta daqui. Empresa de fixo não consome extra.
+  const extraUsed = isAdmin ? 0 : Math.max(0, mobileFound - remainingCap);
+  if (extraUsed > 0) {
+    await run("UPDATE evolution SET extra_leads = extra_leads - ? WHERE user_id = ?", [extraUsed, user.id]);
+  }
+  // Revelar leads hoje pode completar a missão "Monte uma lista utilizável".
+  await checkMissions(user);
   sendJson(res, 200, {
     found,
     totalDiscovered: discoveredCount + mobileFound,
@@ -1331,6 +1620,24 @@ route("POST", "/api/leads/:companyId", async (req, res, body, _query, params) =>
   const { user } = await requireUser(req);
   const companyId = Number(params.companyId);
   if (!Number.isInteger(companyId) || companyId <= 0) throw httpError(400, "Empresa inválida.");
+  // CRM: os 7 status válidos (Novo lead, Qualificado, Primeiro contato,
+  // Respondeu, Fechado, Perdido — Respondeu inclui Interessado). Status
+  // fora desta lista é recusado com 400.
+  const LEAD_STATUSES = ["nao_contatado", "qualificado", "contatado", "respondeu", "interessado", "fechado", "perdido"];
+  if (body.status !== undefined && !LEAD_STATUSES.includes(String(body.status))) {
+    throw httpError(400, "Status inválido.");
+  }
+  // CRM: próximo contato em ms (ou null para limpar). Tem que ser número.
+  let nextContact;
+  if (body.nextContact !== undefined) {
+    if (body.nextContact === null) {
+      nextContact = null;
+    } else {
+      const n = Number(body.nextContact);
+      if (!Number.isFinite(n) || n <= 0) throw httpError(400, "Data do próximo contato inválida.");
+      nextContact = Math.trunc(n);
+    }
+  }
   let phoneOverride;
   if (body.phone !== undefined) {
     if (body.phone === null || String(body.phone).trim() === "") {
@@ -1350,20 +1657,65 @@ route("POST", "/api/leads/:companyId", async (req, res, body, _query, params) =>
     notes: body.notes ?? current?.notes ?? "",
     favorite: body.favorite !== undefined ? (body.favorite ? 1 : 0) : (current?.favorite ?? 0),
     phoneOverride: phoneOverride !== undefined ? phoneOverride : (current?.phone_override ?? null),
+    nextContact: nextContact !== undefined ? nextContact : (current?.next_contact ?? null),
   };
   const now = Date.now();
+  const statusChanged = Boolean(current) && body.status !== undefined && String(body.status) !== current.status;
   if (current) {
     await run(
-      "UPDATE user_leads SET status = ?, notes = ?, favorite = ?, phone_override = ?, updated_at = ? WHERE id = ?",
-      [values.status, String(values.notes).slice(0, 1000), values.favorite, values.phoneOverride, now, current.id],
+      "UPDATE user_leads SET status = ?, notes = ?, favorite = ?, phone_override = ?, next_contact = ?, updated_at = ? WHERE id = ?",
+      [values.status, String(values.notes).slice(0, 1000), values.favorite, values.phoneOverride, values.nextContact, now, current.id],
     );
   } else {
     await run(
-      "INSERT INTO user_leads (user_id, company_id, status, notes, favorite, phone_override, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-      [user.id, companyId, values.status, String(values.notes).slice(0, 1000), values.favorite, values.phoneOverride, now],
+      "INSERT INTO user_leads (user_id, company_id, status, notes, favorite, phone_override, next_contact, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+      [user.id, companyId, values.status, String(values.notes).slice(0, 1000), values.favorite, values.phoneOverride, values.nextContact, now],
     );
   }
+  // Motor de Evolução: mudança de etapa de verdade conta para a missão
+  // "Mantenha o funil vivo". Só mudar nota ou favorito não conta.
+  if (statusChanged) {
+    await run(
+      "INSERT INTO lead_activity (user_id, company_id, action, created_at) VALUES (?, ?, 'stage_change', ?)",
+      [user.id, companyId, now],
+    );
+    await checkMissions(user);
+  }
   sendJson(res, 200, { ok: true });
+});
+
+// CRM: histórico do lead — mudanças de etapa, lead adicionado e envios
+// no WhatsApp, mais recentes primeiro. Só do próprio usuário e só de
+// empresa visível a ele (catálogo ou importada por ele).
+route("GET", "/api/leads/:companyId/activity", async (req, res, _body, _query, params) => {
+  const { user } = await requireUser(req);
+  const companyId = Number(params.companyId);
+  if (!Number.isInteger(companyId) || companyId <= 0) throw httpError(400, "Empresa inválida.");
+  const company = await get("SELECT * FROM companies WHERE id = ?", [companyId]);
+  if (!company || (company.owner_user_id !== null && company.owner_user_id !== user.id)) {
+    throw httpError(404, "Empresa não encontrada.");
+  }
+  const activityRows = await all(
+    "SELECT action, created_at FROM lead_activity WHERE user_id = ? AND company_id = ? ORDER BY created_at DESC, id DESC LIMIT 50",
+    [user.id, companyId],
+  );
+  const sendRows = await all(
+    "SELECT created_at FROM send_log WHERE user_id = ? AND company_id = ? ORDER BY created_at DESC, id DESC LIMIT 50",
+    [user.id, companyId],
+  );
+  const activities = [
+    ...activityRows.map((r) => ({
+      type: r.action === "lead_added" ? "added" : "stage",
+      text: r.action === "lead_added" ? "Lead adicionado" : "Mudou de etapa",
+      at: new Date(r.created_at).toISOString(),
+    })),
+    ...sendRows.map((r) => ({
+      type: "send",
+      text: "Mensagem enviada no WhatsApp",
+      at: new Date(r.created_at).toISOString(),
+    })),
+  ].sort((a, b) => b.at.localeCompare(a.at));
+  sendJson(res, 200, { activities });
 });
 
 // Exclui o lead da lista do usuário: some de Meus leads. Se a empresa foi
@@ -1375,6 +1727,13 @@ route("DELETE", "/api/leads/:companyId", async (req, res, _body, _query, params)
   const info = await run("DELETE FROM user_leads WHERE user_id = ? AND company_id = ?", [user.id, companyId]);
   const company = await get("SELECT * FROM companies WHERE id = ?", [companyId]);
   if (company && company.owner_user_id !== null && company.owner_user_id === user.id) {
+    // A empresa importada some de vez, mas as linhas que apontam para ela
+    // (atividades e envios do próprio usuário) travariam o DELETE com
+    // FOREIGN KEY: apagam junto com o lead. Vendas vinculadas não somem
+    // (é registro de dinheiro): só desvinculam e viram "venda sem lead".
+    await run("DELETE FROM lead_activity WHERE user_id = ? AND company_id = ?", [user.id, companyId]);
+    await run("DELETE FROM send_log WHERE user_id = ? AND company_id = ?", [user.id, companyId]);
+    await run("UPDATE sales SET company_id = NULL WHERE user_id = ? AND company_id = ?", [user.id, companyId]);
     await run("DELETE FROM companies WHERE id = ?", [companyId]);
   }
   sendJson(res, 200, { ok: true, removed: info.changes > 0 ? 1 : 0 });
@@ -1480,6 +1839,132 @@ route("GET", "/api/history", async (req, res) => {
   });
 });
 
+// ---------- Minhas vendas ----------
+// Só dados digitados pelo usuário: nada aqui inventa receita nem preenche
+// valores de exemplo. Tudo é filtrado por user_id.
+
+function salesRange(query) {
+  const startOfDay = (d) => {
+    const x = new Date(d);
+    x.setHours(0, 0, 0, 0);
+    return x.getTime();
+  };
+  const endOfDay = (d) => startOfDay(d) + 86400000;
+  const now = new Date();
+  const period = query.get("period") || "30";
+  if (period === "hoje") return { from: startOfDay(now), to: endOfDay(now) };
+  if (period === "custom") {
+    const parseDay = (s) => {
+      const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(s ?? "").trim());
+      if (!m) return null;
+      const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+      if (d.getFullYear() !== Number(m[1]) || d.getMonth() !== Number(m[2]) - 1 || d.getDate() !== Number(m[3])) return null;
+      return d;
+    };
+    const fromDay = parseDay(query.get("from"));
+    const toDay = parseDay(query.get("to"));
+    if (!fromDay || !toDay) throw httpError(400, "Escolha as duas datas do período.");
+    const from = startOfDay(fromDay);
+    const to = endOfDay(toDay);
+    if (from >= to) throw httpError(400, "A data inicial precisa ser anterior à data final.");
+    if (to - from > 366 * 86400000) throw httpError(400, "O período personalizado pode ter no máximo 1 ano.");
+    return { from, to };
+  }
+  const days = { 7: 7, 30: 30, 90: 90 }[period] ?? 30;
+  const to = endOfDay(now);
+  return { from: startOfDay(now) - (days - 1) * 86400000, to };
+}
+
+function salesDayKey(ms) {
+  const d = new Date(ms);
+  const p = (n) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+}
+
+route("GET", "/api/sales", async (req, res, _body, query) => {
+  const { user } = await requireUser(req);
+  const { from, to } = salesRange(query);
+  const rows = await all(
+    `SELECT s.*, c.name AS company_name FROM sales s
+     LEFT JOIN companies c ON c.id = s.company_id
+     WHERE s.user_id = ? AND s.sold_at >= ? AND s.sold_at < ?
+     ORDER BY s.sold_at DESC, s.id DESC`,
+    [user.id, from, to],
+  );
+  const totalCents = rows.reduce((sum, r) => sum + Number(r.value_cents ?? 0), 0);
+  const count = rows.length;
+  const avgCents = count ? Math.round(totalCents / count) : 0;
+  const perDay = new Map();
+  for (const r of rows) {
+    const day = salesDayKey(r.sold_at);
+    perDay.set(day, (perDay.get(day) ?? 0) + Number(r.value_cents ?? 0));
+  }
+  // Todos os dias do período entram no gráfico, com zero quando não houve
+  // venda, para as barras ficarem espaçadas do jeito certo.
+  const byDay = [];
+  for (let d = from; d < to; d += 86400000) {
+    const day = salesDayKey(d);
+    byDay.push({ day, totalCents: perDay.get(day) ?? 0 });
+  }
+  sendJson(res, 200, {
+    sales: rows.map((r) => ({
+      id: r.id,
+      description: r.description,
+      valueCents: Number(r.value_cents),
+      soldAt: Number(r.sold_at),
+      companyId: r.company_id ?? null,
+      companyName: r.company_name ?? null,
+    })),
+    totalCents,
+    count,
+    avgCents,
+    byDay,
+  });
+});
+
+route("POST", "/api/sales", async (req, res, body) => {
+  const { user } = await requireUser(req);
+  const description = String(body.description ?? "").trim().slice(0, 200);
+  if (!description) throw httpError(400, "Escreva a descrição da venda.");
+  const value = Number(body.value);
+  if (!Number.isFinite(value) || value <= 0 || value > 99999999) {
+    throw httpError(400, "Informe um valor maior que zero e menor que R$ 99.999.999,00.");
+  }
+  const valueCents = Math.round(value * 100);
+  const soldAt = Number(body.soldAt);
+  if (!Number.isInteger(soldAt) || soldAt <= 0) throw httpError(400, "Informe a data da venda.");
+  if (soldAt > Date.now()) throw httpError(400, "A data da venda não pode ser no futuro.");
+  let companyId = null;
+  if (body.companyId !== undefined && body.companyId !== null && body.companyId !== "") {
+    companyId = Number(body.companyId);
+    if (!Number.isInteger(companyId) || companyId <= 0) throw httpError(400, "Empresa inválida.");
+    // Só empresa do catálogo visível ou importada pelo próprio usuário:
+    // empresa de outro usuário não aparece aqui e a venda é recusada.
+    const company = await get(
+      "SELECT id FROM companies WHERE id = ? AND (owner_user_id IS NULL OR owner_user_id = ?)",
+      [companyId, user.id],
+    );
+    if (!company) throw httpError(400, "Empresa inválida.");
+  }
+  const info = await run(
+    "INSERT INTO sales (user_id, company_id, description, value_cents, sold_at, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+    [user.id, companyId, description, valueCents, soldAt, Date.now()],
+    { returningId: true },
+  );
+  sendJson(res, 200, { id: Number(info.lastInsertRowid) });
+});
+
+route("DELETE", "/api/sales/:id", async (req, res, _body, _query, params) => {
+  const { user } = await requireUser(req);
+  const id = Number(params.id);
+  if (!Number.isInteger(id) || id <= 0) throw httpError(400, "Venda inválida.");
+  const info = await run("DELETE FROM sales WHERE id = ? AND user_id = ?", [id, user.id]);
+  // Venda de outro usuário (ou inexistente) cai no mesmo 404: não revela
+  // se a venda existe nem a quem pertence.
+  if (info.changes === 0) throw httpError(404, "Venda não encontrada.");
+  sendJson(res, 200, { ok: true });
+});
+
 route("POST", "/api/import", async (req, res, body) => {
   const { user } = await requireUser(req);
   const rows = Array.isArray(body.rows) ? body.rows.slice(0, 500) : [];
@@ -1499,7 +1984,7 @@ route("POST", "/api/import", async (req, res, body) => {
     }
     const status =
       r.siteStatus === "site fraco" || r.siteStatus === "site próprio" ? r.siteStatus : "sem site";
-    await run(
+    const insertInfo = await run(
       `INSERT INTO companies (owner_user_id, name, segment, address, phone, phone_digits, website, site_status, city, state, place_id, phone_source, created_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 'Importado pelo usuário', ?)`,
       [
@@ -1510,9 +1995,21 @@ route("POST", "/api/import", async (req, res, body) => {
         phone, normalized, /^https?:\/\//i.test(String(r.website ?? "").trim()) ? String(r.website).trim().slice(0, 240) : null,
         status, String(r.city ?? "").slice(0, 80), String(r.state ?? "").slice(0, 2).toUpperCase(), now,
       ],
+      { returningId: true },
     );
+    // Motor de Evolução: cada lead adicionado conta para a missão
+    // "Mantenha o funil vivo".
+    if (insertInfo.lastInsertRowid != null) {
+      await run(
+        "INSERT INTO lead_activity (user_id, company_id, action, created_at) VALUES (?, ?, 'lead_added', ?)",
+        [user.id, Number(insertInfo.lastInsertRowid), now],
+      );
+    }
     imported++;
   }
+  // Importar leads pode completar a missão "Mantenha o funil vivo": concede
+  // na hora, sem esperar o usuário abrir o Início.
+  if (imported > 0) await checkMissions(user);
   sendJson(res, 200, { imported, skipped });
 });
 
@@ -1682,6 +2179,17 @@ route("POST", "/api/feedback", async (req, res, body) => {
     "INSERT INTO feedback_entries (user_id, body, created_at) VALUES (?, ?, ?)",
     [user.id, text, Date.now()],
   );
+  // Bônus de feedback do Motor de Evolução: um feedback de verdade (20 ou
+  // mais caracteres) libera +10 leads extras, uma única vez por conta.
+  if (text.length >= FEEDBACK_BONUS_MIN_CHARS) {
+    const evo = await getEvolution(user.id);
+    if (evo.feedback_bonus_granted !== 1) {
+      await run(
+        "UPDATE evolution SET extra_leads = extra_leads + ?, feedback_bonus_granted = 1 WHERE user_id = ?",
+        [FEEDBACK_BONUS_LEADS, user.id],
+      );
+    }
+  }
   sendJson(res, 200, { ok: true });
 });
 
@@ -2513,6 +3021,10 @@ async function processCaktoEvent(data, orderId, eventType, settings, now) {
     // caminho, a venda já está registrada (recent) e não é registrada de
     // novo — só a ativação é repetida.
     await activatePlanForUser(user.id, plan.tier, plan.material);
+    // Indique e ganhe: se quem pagou chegou por um link de indicação, o
+    // indicador ganha 100 leads extras. Só aqui, no pagamento confirmado
+    // pelo webhook: a ativação manual do admin não concede recompensa.
+    await grantReferralReward(user.id, now);
     if (!recent) {
       const payerName = caktoField(data, "customer.name") || user.name;
       const payerPhone = caktoField(data, "customer.phone");
