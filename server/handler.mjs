@@ -1074,6 +1074,17 @@ route("POST", "/api/search-preview", async (req, res, body) => {
   const city = String(body.city ?? "");
   const state = String(body.state ?? "");
   const segments = Array.isArray(body.segments) ? body.segments.map(String).slice(0, 12) : [];
+  // Filtros "Aprimorar busca" (mesmos da busca abaixo): withSite inclui
+  // empresas com site próprio, onlyNoSite restringe a só sem site e
+  // noWhatsApp restringe a empresas sem celular. onlyNoSite vence withSite
+  // quando os dois vêm marcados.
+  const withSite = body.withSite === true;
+  const onlyNoSite = body.onlyNoSite === true;
+  const noWhatsApp = body.noWhatsApp === true;
+  const siteOk = (c) =>
+    onlyNoSite ? c.site_status === "sem site"
+    : withSite ? true
+    : (c.site_status === "sem site" || c.site_status === "site fraco");
   const info = planInfoOf(user);
   const isTrial = !info.active;
   if (info.active) {
@@ -1091,27 +1102,31 @@ route("POST", "/api/search-preview", async (req, res, body) => {
   let allowed = 10;
   if (isTrial) allowed = Math.min(allowed, Math.max(0, TRIAL_LEADS - discoveredCount));
   const segKeys = new Set(segments.map(normalizeSegmentKey));
-  // Lead é empresa SEM site ou com site fraco, com celular: empresa com site
-  // próprio não é lead (o produto é achar quem não tem site ou tem site
-  // muito ruim) e telefone fixo não é lead com WhatsApp. As duas regras
-  // valem também para a busca de verdade abaixo.
+  // Padrão, lead é empresa SEM site ou com site fraco, com celular: empresa
+  // com site próprio não é lead (o produto é achar quem não tem site ou tem
+  // site muito ruim) e telefone fixo não é lead com WhatsApp. Os filtros
+  // "Aprimorar busca" afrouxam isso por escolha do usuário: withSite inclui
+  // site próprio e noWhatsApp procura só empresas sem celular (para ligar).
+  const isMobile = (c) => phoneKindOf(effectivePhone(c, leadMap.get(c.id))) === "mobile";
+  // "Sem WhatsApp" procura só empresas com telefone fixo (para ligar):
+  // empresa sem telefone nenhum não serve nem para ligar.
+  const isLandline = (c) => phoneKindOf(effectivePhone(c, leadMap.get(c.id))) === "landline";
   const matching = companies
     .filter((c) => !city || c.city === city)
     .filter((c) => !state || c.state === state)
     .filter((c) => segments.length === 0 || segKeys.has(normalizeSegmentKey(c.segment)))
-    .filter((c) => c.site_status === "sem site" || c.site_status === "site fraco");
+    .filter(siteOk);
   const alreadySaved = matching.filter((c) => leadMap.get(c.id)?.discovered_at).length;
-  const noMobileNew = matching.filter(
-    (c) => !leadMap.get(c.id)?.discovered_at && phoneKindOf(effectivePhone(c, leadMap.get(c.id))) !== "mobile",
-  ).length;
-  const newAvailable = matching.filter(
-    (c) => !leadMap.get(c.id)?.discovered_at && phoneKindOf(effectivePhone(c, leadMap.get(c.id))) === "mobile",
-  ).length;
+  const newMobile = matching.filter((c) => !leadMap.get(c.id)?.discovered_at && isMobile(c)).length;
+  const newNonMobile = matching.filter((c) => !leadMap.get(c.id)?.discovered_at && !isMobile(c)).length;
+  // "Sem WhatsApp": o alvo são as empresas de fixo — elas não entram em
+  // "ignoradas", são o que a busca procura.
+  const wouldFind = Math.min(noWhatsApp ? matching.filter((c) => !leadMap.get(c.id)?.discovered_at && isLandline(c)).length : newMobile, allowed);
   sendJson(res, 200, {
     matching: matching.length,
-    wouldFind: Math.min(newAvailable, allowed),
+    wouldFind,
     alreadySaved,
-    noMobileNew,
+    noMobileNew: noWhatsApp ? 0 : newNonMobile,
   });
 });
 
@@ -1121,6 +1136,14 @@ route("POST", "/api/search", async (req, res, body) => {
   const state = String(body.state ?? "");
   const segments = Array.isArray(body.segments) ? body.segments.map(String).slice(0, 12) : [];
   const limit = Math.min(10, Math.max(1, Number(body.limit ?? 10) || 10));
+  // Filtros "Aprimorar busca" (mesmos da prévia acima).
+  const withSite = body.withSite === true;
+  const onlyNoSite = body.onlyNoSite === true;
+  const noWhatsApp = body.noWhatsApp === true;
+  const siteOk = (c) =>
+    onlyNoSite ? c.site_status === "sem site"
+    : withSite ? true
+    : (c.site_status === "sem site" || c.site_status === "site fraco");
   const info = planInfoOf(user);
   const isTrial = !info.active;
   let searchesToday = 0;
@@ -1143,17 +1166,23 @@ route("POST", "/api/search", async (req, res, body) => {
     if (allowed < limit) cappedByTrial = true;
   }
   const segKeys = new Set(segments.map(normalizeSegmentKey));
-  // Só vira lead empresa sem site ou com site fraco E com celular: site
-  // próprio não entra em buscas novas e fixo não consome a cota de leads
-  // com WhatsApp (a cota conta só leads com celular, como
-  // discoveredMobileCount acima).
+  // Padrão, só vira lead empresa sem site ou com site fraco E com celular:
+  // site próprio não entra em buscas novas e fixo não consome a cota de
+  // leads com WhatsApp (a cota conta só leads com celular, como
+  // discoveredMobileCount acima). Os filtros "Aprimorar busca" afrouxam
+  // isso por escolha do usuário: withSite inclui site próprio (para vender
+  // a reforma do site) e noWhatsApp procura só empresas com telefone fixo
+  // — essas aparecem com "Telefone fixo — sem WhatsApp" para ligar e NÃO
+  // consomem a cota do teste (só celular conta).
   const candidates = companies
     .filter((c) => !leadMap.get(c.id)?.discovered_at)
     .filter((c) => !city || c.city === city)
     .filter((c) => !state || c.state === state)
     .filter((c) => segments.length === 0 || segKeys.has(normalizeSegmentKey(c.segment)))
-    .filter((c) => c.site_status === "sem site" || c.site_status === "site fraco")
-    .filter((c) => phoneKindOf(effectivePhone(c, leadMap.get(c.id))) === "mobile");
+    .filter(siteOk)
+    .filter((c) => noWhatsApp
+      ? phoneKindOf(effectivePhone(c, leadMap.get(c.id))) === "landline"
+      : phoneKindOf(effectivePhone(c, leadMap.get(c.id))) === "mobile");
   const picked = candidates.slice(0, allowed);
   const now = Date.now();
   const found = [];
@@ -1192,9 +1221,12 @@ route("POST", "/api/search", async (req, res, body) => {
       [user.id, JSON.stringify(places), now, JSON.stringify(places), now],
     );
   }
+  // totalDiscovered é o total de leads COM WHATSAPP revelados: empresa de
+  // telefone fixo achada com o filtro "Sem WhatsApp" não entra na conta.
+  const mobileFound = found.filter((f) => f.phoneKind === "mobile").length;
   sendJson(res, 200, {
     found,
-    totalDiscovered: discoveredCount + found.length,
+    totalDiscovered: discoveredCount + mobileFound,
     cappedByTrial,
     searchesRemainingToday: info.active ? Math.max(0, info.searchesPerDay - searchesToday) : -1,
     planExpired: info.expired,
