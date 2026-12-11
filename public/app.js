@@ -1100,6 +1100,7 @@ async function screenHome() {
         <div class="stat-card"><div class="stat-label">${IC.users} Interessados</div><div class="stat-num">${d.interested}</div></div>
         <div class="stat-card"><div class="stat-label">${IC.check} Fechados</div><div class="stat-num">${d.closed}</div></div>
       </div>
+      <p class="small muted" style="margin:10px 0 0">Responderam, Interessados e Fechados mudam quando você marca o status do lead em Meus leads. O app não enxerga a resposta dentro do WhatsApp.</p>
     </section>`;
   const pixBtn = $("#home-pix");
   if (pixBtn) pixBtn.addEventListener("click", openPix);
