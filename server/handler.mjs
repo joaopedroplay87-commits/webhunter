@@ -194,6 +194,13 @@ function planInfoOf(user) {
   };
 }
 
+// Só plano pago ativo (ou o administrador) vê o número do WhatsApp: no
+// teste grátis o número é pago — senão a pessoa copia o número, cola no
+// próprio WhatsApp e manda por fora, furando o bloqueio de envio.
+function canSeePhone(user) {
+  return planInfoOf(user).active || user.is_admin === 1;
+}
+
 function isSameLocalDay(ms, ref) {
   const d = new Date(ms);
   return (
@@ -311,14 +318,18 @@ async function leadsByUser(userId) {
   return new Map(rows.map((l) => [l.company_id, l]));
 }
 
-function mergeCompany(c, lead, segMap) {
+// Monta o objeto da empresa que vai para a tela. showPhone=false esconde
+// o número (teste grátis): o telefone vira null, mas phoneKind continua
+// dizendo se é celular (tem WhatsApp) ou fixo — a tela precisa saber disso
+// para mostrar o cadeado "Ver número — só no plano pago" no lugar do botão.
+function mergeCompany(c, lead, segMap, showPhone = true) {
   const phone = lead?.phone_override ?? c.phone;
   return {
     id: c.id,
     name: c.name,
     segment: canonicalSegment(c.segment, segMap),
     address: c.address,
-    phone,
+    phone: showPhone ? phone : null,
     website: c.website,
     siteStatus: c.site_status,
     city: c.city,
@@ -1089,11 +1100,14 @@ route("POST", "/api/search", async (req, res, body) => {
   const now = Date.now();
   const found = [];
   const segMap = segmentCanonicalMap(companies);
+  // No teste grátis o número não vai na resposta: a busca devolve só a
+  // empresa (nome, segmento, cidade e que tem WhatsApp).
+  const showPhone = canSeePhone(user);
   for (const c of picked) {
     const existing = leadMap.get(c.id);
     if (existing) {
       await run("UPDATE user_leads SET discovered_at = ?, updated_at = ? WHERE id = ?", [now, now, existing.id]);
-      found.push(mergeCompany(c, { ...existing, discovered_at: now }, segMap));
+      found.push(mergeCompany(c, { ...existing, discovered_at: now }, segMap, showPhone));
     } else {
       const insertInfo = await run(
         "INSERT INTO user_leads (user_id, company_id, discovered_at, updated_at) VALUES (?, ?, ?, ?)",
@@ -1101,7 +1115,7 @@ route("POST", "/api/search", async (req, res, body) => {
         { returningId: true },
       );
       const row = await get("SELECT * FROM user_leads WHERE id = ?", [Number(insertInfo.lastInsertRowid)]);
-      found.push(mergeCompany(c, row, segMap));
+      found.push(mergeCompany(c, row, segMap, showPhone));
     }
   }
   // A busca executada conta 1 no limite do dia do plano, tenha ela
@@ -1134,7 +1148,9 @@ route("GET", "/api/companies", async (req, res, _body, query) => {
   const companies = await visibleCompanies(user.id);
   const leadMap = await leadsByUser(user.id);
   const segMap = segmentCanonicalMap(companies);
-  let merged = companies.map((c) => mergeCompany(c, leadMap.get(c.id), segMap));
+  // No teste grátis a lista de leads vem sem o número (ver mergeCompany):
+  // esconder só na tela não basta, o número vazaria na resposta da API.
+  let merged = companies.map((c) => mergeCompany(c, leadMap.get(c.id), segMap, canSeePhone(user)));
   const q = (query.get("query") ?? "").trim().toLowerCase();
   if (q) {
     merged = merged.filter(
@@ -1262,6 +1278,14 @@ route("POST", "/api/send", async (req, res, body) => {
   if (!company || (company.owner_user_id !== null && company.owner_user_id !== user.id)) {
     throw httpError(404, "Empresa não encontrada.");
   }
+  const info = planInfoOf(user);
+  // Mandar mensagem é só no plano pago (Pro/Ultra) ou para o administrador:
+  // o teste grátis só busca e acha leads, não envia nada (0 envios grátis).
+  // O bloqueio vem antes de qualquer checagem de telefone, para a resposta
+  // não revelar se a empresa tem telefone ou se é fixo.
+  if (!info.active && user.is_admin !== 1) {
+    throw httpError(403, "Pra mandar mensagem, assine o Pro ou o Ultra.", "plan_required");
+  }
   const lead = await get(
     "SELECT * FROM user_leads WHERE user_id = ? AND company_id = ?",
     [user.id, company.id],
@@ -1270,12 +1294,6 @@ route("POST", "/api/send", async (req, res, body) => {
   if (!phone) throw httpError(400, "Esta empresa não tem telefone real cadastrado.");
   if (phoneKindOf(phone) === "landline") {
     throw httpError(400, "Este número é um telefone fixo e não tem WhatsApp. Ligue para a empresa pelo número exibido no cartão.");
-  }
-  const info = planInfoOf(user);
-  // Mandar mensagem é só no plano pago (Pro/Ultra) ou para o administrador:
-  // o teste grátis só busca e acha leads, não envia nada (0 envios grátis).
-  if (!info.active && user.is_admin !== 1) {
-    throw httpError(403, "Pra mandar mensagem, assine o Pro ou o Ultra.", "plan_required");
   }
   const sentToday = await sendsTodayCount(user.id);
   if (sentToday >= PLAN_SENDS_PER_DAY) {
@@ -1305,12 +1323,15 @@ route("POST", "/api/send", async (req, res, body) => {
 route("GET", "/api/history", async (req, res) => {
   const { user } = await requireUser(req);
   const rows = await all("SELECT * FROM send_log WHERE user_id = ? ORDER BY id DESC LIMIT 100", [user.id]);
+  // No teste grátis o histórico também não mostra o número (conta que pagou
+  // e venceu ainda teria os envios antigos no histórico).
+  const showPhone = canSeePhone(user);
   sendJson(res, 200, {
     entries: rows.map((r) => ({
       id: r.id,
       companyId: r.company_id,
       companyName: r.company_name,
-      phone: r.phone,
+      phone: showPhone ? r.phone : null,
       message: r.message,
       createdAt: new Date(r.created_at).toISOString(),
     })),
