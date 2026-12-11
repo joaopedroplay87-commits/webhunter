@@ -57,6 +57,7 @@ async function api(path, opts = {}) {
     if (res.status === 401 && token && data.code === "session_expired") { logout(false); }
     const err = new Error(data.error || "Algo deu errado. Tente de novo.");
     err.status = res.status;
+    err.code = data.code || null;
     throw err;
   }
   return data;
@@ -228,7 +229,7 @@ $("#auth-form").addEventListener("submit", async (e) => {
 const LEGAL = {
   termos: {
     title: "Termos de uso",
-    body: "O WebHunter é uma ferramenta de prospecção comercial: ele reúne empresas reais com telefone público e ajuda você a entrar em contato oferecendo seus serviços. Você é responsável pelas mensagens que envia e pelo respeito às regras do WhatsApp e à legislação (incluindo a LGPD e as regras contra spam). O teste grátis dá direito a 10 leads e 10 mensagens. Os planos pagos duram 30 dias, são pagos uma única vez via Pix e não renovam sozinhos. O pagamento é feito no checkout da Cakto e o plano é liberado sozinho quando o pagamento é aprovado. Se a liberação demorar, o administrador pode confirmar o pagamento manualmente.",
+    body: "O WebHunter é uma ferramenta de prospecção comercial: ele reúne empresas reais com telefone público e ajuda você a entrar em contato oferecendo seus serviços. Você é responsável pelas mensagens que envia e pelo respeito às regras do WhatsApp e à legislação (incluindo a LGPD e as regras contra spam). O teste grátis dá direito a 10 leads. Para mandar mensagens no WhatsApp, é preciso assinar o Pro ou o Ultra. Os planos pagos duram 30 dias, são pagos uma única vez via Pix e não renovam sozinhos. O pagamento é feito no checkout da Cakto e o plano é liberado sozinho quando o pagamento é aprovado. Se a liberação demorar, o administrador pode confirmar o pagamento manualmente.",
   },
   privacidade: {
     title: "Política de privacidade",
@@ -546,10 +547,28 @@ function bindCompanyCards(companies, refresh) {
   );
 }
 
+// Bloqueio de envio do teste grátis: mandar mensagem é só no plano pago.
+// Mostra o motivo e o botão para os Planos (que abre a tela de pagamento).
+function openSendBlockedModal() {
+  openModal(`
+    <h2 class="font-display" style="margin-top:0">Pra mandar mensagem, assine o Pro ou o Ultra</h2>
+    <p>No teste grátis você busca e acha as empresas, mas mandar mensagem no WhatsApp é só para quem tem plano pago.</p>
+    <div class="row">
+      <button type="button" class="btn btn-ghost" data-close>Cancelar</button>
+      <button type="button" class="btn btn-green" id="wa-plans">Ver planos</button>
+    </div>
+  `);
+  $("#wa-plans").addEventListener("click", () => { closeModal(); openPix(); });
+}
+
 async function openWhats(company) {
   if (!company) return;
   let templates = [];
   try { templates = (await api("/api/templates")).templates; } catch { /* sem modelos */ }
+  // Quem não pode mandar nem vê o formulário: o bloqueio aparece antes.
+  let canSend = true;
+  try { canSend = (await api("/api/dashboard")).canSend !== false; } catch { /* o servidor barra na hora do envio */ }
+  if (!canSend) { openSendBlockedModal(); return; }
   const first = templates[0];
   openModal(`
     <h2 class="font-display" style="margin-top:0">Chamar ${esc(company.name)}</h2>
@@ -583,6 +602,10 @@ async function openWhats(company) {
       toast("Envio registrado. O lead virou Contatado.");
       renderScreen();
     } catch (e) {
+      // Se o plano venceu (ou a conta voltou ao teste) entre abrir o modal
+      // e apertar enviar, o servidor barra com plan_required: mostra o
+      // bloqueio com o botão para os Planos, em vez de só um erro.
+      if (e.code === "plan_required") { openSendBlockedModal(); return; }
       errEl.textContent = e.message;
       errEl.hidden = false;
     }
@@ -614,7 +637,7 @@ async function screenHome() {
     ? `<section class="card"><h2 class="font-display">Plano ${d.planTier === "ultra" ? "Ultra" : "Pro"} ativo</h2>
        <p>Seu acesso completo está liberado${d.planMaterial ? ", incluindo o material Como vender sites com IA" : ""}${d.planExpiresAt ? `, válido até <b>${new Date(d.planExpiresAt).toLocaleDateString("pt-BR")}</b>` : ""}. Hoje restam <b>${Math.max(0, d.searchesRemainingToday)}</b> buscas e <b>${Math.max(0, d.sendsRemainingToday)}</b> envios do seu plano.</p></section>`
     : `<section class="card"><h2 class="font-display">Teste grátis</h2>
-       <p>Restam <b>${Math.max(0, d.leadsRemaining)}</b> leads com WhatsApp e <b>${Math.max(0, d.messagesRemaining)}</b> mensagens no teste.</p>
+       <p>Restam <b>${Math.max(0, d.leadsRemaining)}</b> leads com WhatsApp no teste grátis. Para mandar mensagens, assine o Pro ou o Ultra.</p>
        <button type="button" class="btn btn-green" id="home-pix">Liberar acesso completo com Pix</button></section>`;
   const paymentCard = pending
     ? `<section class="card" style="border-color:var(--warn)"><h3 class="font-display" style="margin-bottom:4px">Pagamento aguardando confirmação</h3>
@@ -635,7 +658,7 @@ async function screenHome() {
       <div class="stat-cards">
         <div class="stat-card"><div class="stat-label">${IC.users} Total de leads</div><div class="stat-num">${d.discoveredCount}</div><div class="stat-sub">encontrados por você</div></div>
         <div class="stat-card"><div class="stat-label">${IC.users} Novos leads</div><div class="stat-num">${d.newLeads7d >= 200 ? "200+" : d.newLeads7d}</div><div class="stat-sub">últimos 7 dias</div></div>
-        <div class="stat-card"><div class="stat-label">${IC.mail} Mensagens enviadas</div><div class="stat-num">${d.sentTotal}</div><div class="stat-sub">${d.sentToday} hoje · limite ${d.plan === "active" ? 200 : 10}</div></div>
+        <div class="stat-card"><div class="stat-label">${IC.mail} Mensagens enviadas</div><div class="stat-num">${d.sentTotal}</div><div class="stat-sub">${d.sentToday} hoje · ${d.plan === "active" ? "limite 200" : "só no plano pago"}</div></div>
       </div>
       <p class="small muted" style="margin-bottom:0">Nenhuma mensagem saindo agora. Os envios são manuais, pelo seu WhatsApp.</p>
     </section>
@@ -1257,7 +1280,7 @@ async function screenPrompts() {
 }
 const GUIDE_STEPS = [
   { title: "Busque empresas", text: "Em Buscar, filtre por cidade, segmento e situação do site. Deixe Sem site e Site fraco para focar em quem precisa de um site novo." },
-  { title: "Chame no WhatsApp", text: "Toque em Chamar no WhatsApp no cartão da empresa. Abre o WhatsApp real dela com sua mensagem pronta, escrita como pessoa de verdade." },
+  { title: "Chame no WhatsApp", text: "Toque em Chamar no WhatsApp no cartão da empresa (só no plano pago). Abre o WhatsApp real dela com sua mensagem pronta, escrita como pessoa de verdade." },
   { title: "Acompanhe o status", text: "Depois do envio o lead vira Contatado sozinho. Atualize para Respondeu, Interessado ou Fechado conforme a conversa andar, direto no cartão." },
   { title: "Feche e entregue", text: "Quando fechar, use os Prompts de sites para gerar o site do cliente e marque o lead como Fechado." },
 ];
@@ -1444,7 +1467,7 @@ async function openPix() {
     } else {
       inner = `
         <h2 class="font-display" style="margin-top:0">Pagamento</h2>
-        ${dash.leadsRemaining >= 0 ? `<div class="card" style="border-color:#fbbf24"><h3 class="font-display" style="margin:0 0 4px">Teste grátis</h3><p class="small" style="margin:0">Restam ${dash.leadsRemaining} leads com WhatsApp e ${dash.messagesRemaining} mensagens no teste.</p></div>` : ""}
+        ${dash.leadsRemaining >= 0 ? `<div class="card" style="border-color:#fbbf24"><h3 class="font-display" style="margin:0 0 4px">Teste grátis</h3><p class="small" style="margin:0">Restam ${dash.leadsRemaining} leads com WhatsApp no teste grátis. Para mandar mensagens, assine o Pro ou o Ultra.</p></div>` : ""}
         <div class="card" style="margin-top:12px">
           <h3 class="font-display" style="margin:0 0 6px">Plano ${planName}</h3>
           <ul class="small" style="margin:0;padding-left:18px">${benefits().map((b) => `<li>${esc(b)}</li>`).join("")}</ul>
