@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>WebHunter — empresas sem site, direto no WhatsApp</title>
 <meta name="description" content="WebHunter: encontre empresas reais sem site ou com site fraco e chame no WhatsApp com mensagens prontas.">
-<link rel="stylesheet" href="/styles.css?v=6">
+<link rel="stylesheet" href="/styles.css?v=7">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230b2239'/%3E%3Ctext x='10' y='44' font-family='Arial Black,Arial' font-size='30' font-weight='900' fill='white'%3EW%3C/text%3E%3Ctext x='34' y='44' font-family='Arial Black,Arial' font-size='30' font-weight='900' fill='%2322c55e'%3EH%3C/text%3E%3C/svg%3E">
 </head>
 <body>
@@ -49,6 +49,49 @@
     <p class="auth-switch"><span id="auth-switch-text">Já tem conta?</span>
       <button type="button" id="auth-switch-btn" class="linklike strong">Entrar</button>
     </p>
+  </div>
+</div>
+
+<!-- ============ tela de configuração inicial (onboarding) ============ -->
+<!-- Aparece uma vez só, logo depois de criar a conta. Escura, como no
+     print de referência — diferente da tela de cadastro, que é branca. -->
+<div id="onboarding-screen" class="onb-wrap" hidden>
+  <div class="onb-inner">
+    <p class="onb-kicker">CONFIGURAÇÃO RÁPIDA · 1 MIN</p>
+    <h1 class="font-display onb-title">Conte um pouco sobre você</h1>
+    <p class="onb-sub">Isso ajuda a deixar sua central de prospecção mais relevante.</p>
+    <form id="onboarding-form" class="onb-card" novalidate>
+      <label class="onb-label" for="onb-name">COMO DEVEMOS TE CHAMAR?</label>
+      <input id="onb-name" type="text" maxlength="80" autocomplete="nickname" placeholder="Seu nome">
+      <label class="onb-label" for="onb-phone">TELEFONE</label>
+      <input id="onb-phone" type="tel" maxlength="30" autocomplete="tel" placeholder="(11) 99999-9999">
+      <label class="onb-label" for="onb-role">VOCÊ ATUA COMO</label>
+      <select id="onb-role">
+        <option>Freelancer</option>
+        <option>Agência</option>
+        <option>Autônomo</option>
+        <option>Empresa</option>
+        <option>Outro</option>
+      </select>
+      <label class="onb-label" for="onb-service">SERVIÇO PRINCIPAL</label>
+      <select id="onb-service">
+        <option>Sites</option>
+        <option>Social media</option>
+        <option>Tráfego pago</option>
+        <option>Design</option>
+        <option>Outro</option>
+      </select>
+      <label class="onb-label" for="onb-goal">OBJETIVO PRINCIPAL</label>
+      <select id="onb-goal">
+        <option>Conseguir mais clientes</option>
+        <option>Vender mais sites</option>
+        <option>Organizar minha prospecção</option>
+        <option>Outro</option>
+      </select>
+      <p id="onb-error" class="error onb-error" role="alert" hidden></p>
+      <button type="submit" class="btn onb-submit">Salvar e continuar</button>
+    </form>
+    <p class="onb-skip"><button type="button" id="onb-skip" class="linklike">Pular por enquanto</button></p>
   </div>
 </div>
 
@@ -401,6 +444,6 @@
 
 <div id="toast" class="toast" role="status" hidden></div>
 
-<script src="/app.js?v=5"></script>
+<script src="/app.js?v=6"></script>
 </body>
 </html>

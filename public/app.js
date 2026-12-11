@@ -71,7 +71,10 @@ function setSession(newToken, newUser) {
   user = newUser;
   localStorage.setItem(TOKEN_KEY, token);
   localStorage.setItem(USER_KEY, JSON.stringify(user));
-  showApp();
+  // Conta nova ainda não fez a configuração inicial: mostra a tela de
+  // onboarding antes de entrar no app. Conta que já concluiu (ou pulou)
+  // entra direto, como antes.
+  if (newUser.onboardingDone === false) showOnboarding(); else showApp();
 }
 function logout(callApi = true) {
   if (callApi && token) { post("/api/logout").catch(() => {}); }
@@ -107,6 +110,7 @@ let authMode = "register";
 function showAuth(errorMsg) {
   $("#app-screen").hidden = true;
   $("#landing-screen").hidden = true;
+  $("#onboarding-screen").hidden = true;
   $("#auth-screen").hidden = false;
   const err = $("#auth-error");
   if (errorMsg) { err.textContent = errorMsg; err.hidden = false; } else { err.hidden = true; }
@@ -143,6 +147,50 @@ $("#auth-switch-btn").addEventListener("click", () => {
   applyAuthMode();
 });
 
+// ---------- tela de configuração inicial (onboarding) ----------
+// Uma vez só, logo depois de criar a conta. "Salvar e continuar" grava as
+// respostas; "Pular por enquanto" só marca como concluído, sem gravar nada.
+
+function showOnboarding() {
+  $("#app-screen").hidden = true;
+  $("#landing-screen").hidden = true;
+  $("#auth-screen").hidden = true;
+  $("#onboarding-screen").hidden = false;
+  const err = $("#onb-error");
+  err.hidden = true;
+  // "Como devemos te chamar?" já vem com o nome da conta — o usuário só
+  // ajusta se quiser ser chamado de outro jeito.
+  if (user?.name) $("#onb-name").value = user.name;
+  window.scrollTo({ top: 0 });
+}
+
+async function finishOnboarding(skipped) {
+  const err = $("#onb-error");
+  const fail = (msg) => { err.textContent = msg; err.hidden = false; };
+  err.hidden = true;
+  try {
+    const body = skipped ? { skipped: true } : {
+      displayName: $("#onb-name").value.trim(),
+      phone: $("#onb-phone").value.trim(),
+      role: $("#onb-role").value,
+      mainService: $("#onb-service").value,
+      mainGoal: $("#onb-goal").value,
+    };
+    const data = await post("/api/onboarding", body);
+    user = { ...user, ...data.user };
+    localStorage.setItem(USER_KEY, JSON.stringify(user));
+    showApp();
+  } catch (e2) {
+    fail(e2.message);
+  }
+}
+
+$("#onboarding-form").addEventListener("submit", (e) => {
+  e.preventDefault();
+  finishOnboarding(false);
+});
+$("#onb-skip").addEventListener("click", () => finishOnboarding(true));
+
 // ---------- página inicial (landing) ----------
 // Quem abre deslogado vê a landing primeiro; os botões dela levam para a
 // tela de entrar (Google ou e-mail e senha). Quem já está logado cai direto
@@ -150,6 +198,7 @@ $("#auth-switch-btn").addEventListener("click", () => {
 function showLanding() {
   $("#app-screen").hidden = true;
   $("#auth-screen").hidden = true;
+  $("#onboarding-screen").hidden = true;
   $("#landing-screen").hidden = false;
   window.scrollTo({ top: 0 });
 }
@@ -345,7 +394,8 @@ function go(target) {
 }
 
 function renderShell() {
-  $("#avatar").textContent = (user?.name || "?").slice(0, 1).toUpperCase();
+  const displayName = user?.displayName || user?.name || "?";
+  $("#avatar").textContent = displayName.slice(0, 1).toUpperCase();
   const groups = user?.isAdmin ? [...MENU, ADMIN_MENU] : MENU;
   $("#drawer").innerHTML = `
     <div class="drawer-head"><div class="logo"><span class="logo-badge sm">W<span class="logo-h">H</span></span><span class="logo-name">Web<b>Hunter</b></span></div><button type="button" class="drawer-close" id="drawer-close" aria-label="Fechar menu">${IC.x}</button></div>
@@ -354,9 +404,9 @@ function renderShell() {
       ${g.items.map((i) => `<button type="button" class="item ${screen === i.id ? "active" : ""}" data-go="${i.id}"><span style="width:24px;text-align:center" aria-hidden="true">${i.icon}</span>${esc(i.label)}${i.badge ? `<span class="menu-badge">${esc(i.badge)}</span>` : ""}</button>`).join("")}
     `).join("")}
     <div class="who">
-      <div class="avatar" aria-hidden="true">${esc((user?.name || "?").slice(0, 1).toUpperCase())}</div>
+      <div class="avatar" aria-hidden="true">${esc(displayName.slice(0, 1).toUpperCase())}</div>
       <div style="flex:1;min-width:0">
-        <div style="font-weight:800;text-transform:uppercase;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(user?.name || "")}</div>
+        <div style="font-weight:800;text-transform:uppercase;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(displayName)}</div>
         <div class="muted small" style="word-break:break-all;line-height:1.35">${esc(user?.email || "")}</div>
       </div>
       <button type="button" class="logout" id="logout-btn">Sair</button>
@@ -378,6 +428,7 @@ $("#drawer-wrap").addEventListener("click", (e) => { if (e.target === e.currentT
 function showApp() {
   $("#auth-screen").hidden = true;
   $("#landing-screen").hidden = true;
+  $("#onboarding-screen").hidden = true;
   $("#app-screen").hidden = false;
   renderShell();
   renderScreen();
@@ -2418,13 +2469,15 @@ async function renderAdminSupport(content) {
 (async function boot() {
   if (handleGoogleReturn()) return;
   if (token && user) {
-    showApp();
+    // Sessão salva: se a conta ainda não fez o onboarding, mostra a tela
+    // de configuração inicial em vez do app (o /api/me logo abaixo
+    // confirma o estado no servidor e corrige se já estiver concluído).
+    if (user.onboardingDone === false) showOnboarding(); else showApp();
     try {
       const me = await api("/api/me");
-      user = { id: me.user.id, name: me.user.name, email: me.user.email, isAdmin: me.user.isAdmin };
+      user = { id: me.user.id, name: me.user.name, email: me.user.email, isAdmin: me.user.isAdmin, displayName: me.user.displayName ?? null, onboardingDone: me.user.onboardingDone };
       localStorage.setItem(USER_KEY, JSON.stringify(user));
-      renderShell();
-      renderScreen();
+      if (me.user.onboardingDone === false) showOnboarding(); else { renderShell(); renderScreen(); }
     } catch { /* a api já deslogou se a sessão venceu */ }
   } else if (new URLSearchParams(location.search).get("cadastro") === "1") {
     // Deep link (link da bio do Instagram): ?cadastro=1 abre a tela de criar
