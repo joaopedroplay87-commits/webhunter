@@ -890,6 +890,24 @@ async function screenSearch() {
       <div class="chips" id="search-segments">
         ${d.segments.map((s) => `<button type="button" class="chip-btn ${segmentParam === s.name ? "on" : ""}" data-seg="${esc(s.name)}" aria-pressed="${segmentParam === s.name}">${esc(s.name)}</button>`).join("")}
       </div>
+      <button type="button" class="sr-adv-toggle" id="search-adv-toggle" aria-expanded="false" aria-controls="search-adv">Aprimorar busca <span id="search-adv-chev" aria-hidden="true">▾</span></button>
+      <div id="search-adv" hidden>
+        <p class="sr-adv-label">Buscar empresas com site?</p>
+        <div class="sr-seg-ctl" role="group" aria-label="Buscar empresas com site?">
+          <button type="button" class="sr-seg-btn on" data-withsite="no" aria-pressed="true">Não</button>
+          <button type="button" class="sr-seg-btn" data-withsite="yes" aria-pressed="false">Sim</button>
+        </div>
+        <p class="sr-adv-hint" id="search-withsite-hint">Não: só empresas sem site ou com site fraco.</p>
+        <p class="sr-adv-label">Presença digital</p>
+        <div class="chips">
+          <button type="button" class="chip-btn" id="search-f-nosite" aria-pressed="false">Sem site</button>
+          <button type="button" class="chip-btn" id="search-f-nowa" aria-pressed="false">Sem WhatsApp</button>
+        </div>
+        <p class="sr-adv-hint">Sem site: só empresas sem site. Sem WhatsApp: só empresas sem celular (telefone fixo), para ligar.</p>
+        <p class="sr-adv-label">Quantidade de empresas</p>
+        <div class="chips"><span class="chip-btn on" aria-hidden="true">10 empresas</span></div>
+        <p class="sr-adv-hint">Cada busca traz até 10 contatos.</p>
+      </div>
       <button type="button" class="btn btn-green" id="search-btn" style="margin-top:16px" ${searchDisabled ? "disabled" : ""}>Buscar 10 contatos</button>
       ${searchDisabled ? `<p class="error" style="margin-top:8px">${esc(exhaustedHint)}</p>` : ""}
       <p class="hint" style="margin-top:8px">A busca revela empresas reais do catálogo que você ainda não encontrou. No teste grátis, o total de leads revelados é 10.</p>
@@ -898,11 +916,12 @@ async function screenSearch() {
     <div id="search-results" style="margin-top:12px"></div>
   </div>
   <div id="search-progress" hidden>
-    <section class="card">
+    <section class="card sr-progress">
+      <p class="sr-kicker">Busca em andamento</p>
       <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:12px;flex-wrap:wrap">
         <div style="min-width:0">
           <h2 class="font-display">Buscando clientes</h2>
-          <p class="muted" style="margin:6px 0 0">Agora: <strong id="search-now" style="color:var(--text)"></strong></p>
+          <p class="muted" style="margin:6px 0 0">Agora: <strong id="search-now"></strong></p>
         </div>
         <button type="button" class="btn btn-ghost" id="search-stop" style="width:auto"><span class="stop-square" aria-hidden="true"></span>Parar busca</button>
       </div>
@@ -925,6 +944,51 @@ async function screenSearch() {
       else { chosen.add(name); b.classList.add("on"); b.setAttribute("aria-pressed", "true"); }
     }),
   );
+
+  // ---------- filtros "Aprimorar busca" (estilo DevLeads) ----------
+  let withSite = false;
+  let onlyNoSite = false;
+  let noWhatsApp = false;
+  const advPanel = $("#search-adv");
+  const advToggle = $("#search-adv-toggle");
+  advToggle.addEventListener("click", () => {
+    const open = advPanel.hidden;
+    advPanel.hidden = !open;
+    advToggle.setAttribute("aria-expanded", String(open));
+    $("#search-adv-chev").textContent = open ? "▴" : "▾";
+  });
+  function syncChip(sel, on) {
+    const el = $(sel);
+    el.classList.toggle("on", on);
+    el.setAttribute("aria-pressed", String(on));
+  }
+  function renderWithSite() {
+    root().querySelectorAll("[data-withsite]").forEach((b) => {
+      const on = (b.getAttribute("data-withsite") === "yes") === withSite;
+      b.classList.toggle("on", on);
+      b.setAttribute("aria-pressed", String(on));
+    });
+    $("#search-withsite-hint").textContent = withSite
+      ? "Sim: inclui empresas com site próprio (para vender a reforma do site)."
+      : "Não: só empresas sem site ou com site fraco.";
+  }
+  root().querySelectorAll("[data-withsite]").forEach((b) =>
+    b.addEventListener("click", () => {
+      withSite = b.getAttribute("data-withsite") === "yes";
+      // "Com site? Sim" e "Sem site" se excluem: marcar um desmarca o outro.
+      if (withSite) { onlyNoSite = false; syncChip("#search-f-nosite", false); }
+      renderWithSite();
+    }),
+  );
+  $("#search-f-nosite").addEventListener("click", () => {
+    onlyNoSite = !onlyNoSite;
+    if (onlyNoSite) { withSite = false; renderWithSite(); }
+    syncChip("#search-f-nosite", onlyNoSite);
+  });
+  $("#search-f-nowa").addEventListener("click", () => {
+    noWhatsApp = !noWhatsApp;
+    syncChip("#search-f-nowa", noWhatsApp);
+  });
 
   // ---------- seletores de Estado e Cidade (igual à versão de teste) ----------
   function renderPickerLabels() {
@@ -1033,7 +1097,7 @@ async function screenSearch() {
     // (quem a busca encontraria, quem já foi salvo e quem não tem celular).
     let preview;
     try {
-      preview = await post("/api/search-preview", { city, state, segments: [...chosen] });
+      preview = await post("/api/search-preview", { city, state, segments: [...chosen], withSite, onlyNoSite, noWhatsApp });
     } catch (e) {
       progressBox.hidden = true;
       formWrap.hidden = false;
@@ -1064,7 +1128,7 @@ async function screenSearch() {
       done = true;
       clearInterval(timer);
       try {
-        const data = await post("/api/search", { city, state, segments: [...chosen], limit: Math.max(1, step) });
+        const data = await post("/api/search", { city, state, segments: [...chosen], limit: Math.max(1, step), withSite, onlyNoSite, noWhatsApp });
         // Terminou de buscar (ou parou no meio): vai direto para Meus leads,
         // com os leads já salvos na lista. Não para na tela de Buscar — nem
         // quando não achou empresa nova (nesse caso o motivo aparece no topo
@@ -1126,7 +1190,7 @@ async function leadsScreen({ onlyDiscovered, title }) {
   const notice = leadsNotice; leadsNotice = null;
   root().innerHTML = `
     ${notice ? `<section class="card" style="border-color:var(--warn)"><p style="margin:0">${esc(notice)}</p></section>` : ""}
-    <section class="card">
+    <section class="card sr-leads-filter">
       <label for="lead-q">Buscar por nome, endereço ou segmento</label>
       <input type="text" id="lead-q" maxlength="120" placeholder="Ex.: desentupidora">
       <div class="grid2">
@@ -1138,12 +1202,15 @@ async function leadsScreen({ onlyDiscovered, title }) {
           <select id="lead-site"><option value="">Todas</option><option>sem site</option><option>site fraco</option><option>site próprio</option></select></div>
         <div><label for="lead-status">Status</label>
           <select id="lead-status"><option value="">Todos</option>${Object.entries(STATUS_LABELS).map(([v, l]) => `<option value="${v}">${l}</option>`).join("")}</select></div>
+        <div><label for="lead-order">Ordenar</label>
+          <select id="lead-order"><option value="recentes">Mais recentes</option><option value="prioridade">Maior prioridade</option><option value="nome">Nome (A a Z)</option></select></div>
       </div>
       <label class="check-row"><input type="checkbox" id="lead-phone"> <span>Só com telefone</span></label>
       <label class="check-row"><input type="checkbox" id="lead-fav"> <span>Só favoritos</span></label>
       <label class="check-row"><input type="checkbox" id="lead-mine"> <span>Só as que eu importei</span></label>
     </section>
-    <p id="lead-count" style="font-weight:700;margin:14px 0 10px"></p>
+    <p id="lead-count" style="font-weight:700;margin:14px 0 2px"></p>
+    <p id="lead-last" class="small muted" style="margin:0 0 10px"></p>
     <div id="lead-list"></div>`;
   function apply() {
     const q = $("#lead-q").value.trim().toLowerCase();
@@ -1160,20 +1227,32 @@ async function leadsScreen({ onlyDiscovered, title }) {
     if ($("#lead-phone").checked) list = list.filter((c) => c.phone || c.phoneKind);
     if ($("#lead-fav").checked) list = list.filter((c) => c.favorite);
     if ($("#lead-mine").checked) list = list.filter((c) => !c.isReal);
+    // A cidade da busca mais recente fica em primeiro, qualquer que seja a
+    // ordenação escolhida (pedido do João); a ordenação vale dentro disso.
+    const order = $("#lead-order").value;
     list = [...list].sort((a, b) => {
       const pin = Number(b.isLastSearchPlace) - Number(a.isLastSearchPlace);
       if (pin !== 0) return pin;
+      if (order === "nome") return a.name.localeCompare(b.name);
+      if (order === "prioridade") {
+        const byPriority = leadPriority(b) - leadPriority(a);
+        if (byPriority !== 0) return byPriority;
+      }
       const byDate = (b.discoveredAt ?? "").localeCompare(a.discoveredAt ?? "");
       if (byDate !== 0) return byDate;
       return a.name.localeCompare(b.name);
     });
     $("#lead-count").textContent = `${list.length} empresa(s)`;
+    // Contador da última busca (no máximo 10 por busca): independe dos
+    // filtros acima, é o total revelado na busca mais recente.
+    const lastN = companies.filter((c) => c.isLastSearch).length;
+    $("#lead-last").textContent = lastN > 0 ? `Última busca: ${lastN} de 10 resultados` : "";
     $("#lead-list").innerHTML = list.length
       ? list.map(companyCard).join("")
       : `<section class="card"><p style="margin:0">${onlyDiscovered ? "Você ainda não encontrou nenhum lead. Vá em Buscar leads e revele suas primeiras empresas." : "Nenhuma empresa com esses filtros."}</p></section>`;
     bindCompanyCards(list, () => leadsScreen({ onlyDiscovered, title }));
   }
-  ["lead-q", "lead-city", "lead-seg", "lead-site", "lead-status", "lead-phone", "lead-fav", "lead-mine"].forEach((id) => {
+  ["lead-q", "lead-city", "lead-seg", "lead-site", "lead-status", "lead-order", "lead-phone", "lead-fav", "lead-mine"].forEach((id) => {
     $(`#${id}`).addEventListener("input", apply);
     $(`#${id}`).addEventListener("change", apply);
   });
