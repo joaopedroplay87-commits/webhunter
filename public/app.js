@@ -20,6 +20,14 @@ function esc(s) {
   return String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 }
 function brl(v) { return Number(v).toLocaleString("pt-BR", { style: "currency", currency: "BRL" }); }
+
+// Planos pagos (4, copiando o modelo do DevLeads com preços mais baixos):
+// Pro R$ 19,90 = 150 empresas/mês, Ultra R$ 34,90 = 400, Mega R$ 59,90 =
+// 800, Master R$ 99,90 = 1.200. Todos valem 30 dias, com 200 envios/dia.
+const PLAN_NAMES = { pro: "Pro", ultra: "Ultra", mega: "Mega", master: "Master" };
+const PLAN_LIMITS = { pro: 150, ultra: 400, mega: 800, master: 1200 };
+const PLAN_NEXT = { pro: "Ultra", ultra: "Mega", mega: "Master", master: null };
+const planName = (t) => PLAN_NAMES[t] ?? "Pro";
 function fmtPhone(phone) {
   if (!phone) return "";
   const d = String(phone).replace(/\D/g, "");
@@ -278,7 +286,7 @@ $("#auth-form").addEventListener("submit", async (e) => {
 const LEGAL = {
   termos: {
     title: "Termos de uso",
-    body: "O WebHunter é uma ferramenta de prospecção comercial: ele reúne empresas reais com telefone público e ajuda você a entrar em contato oferecendo seus serviços. Você é responsável pelas mensagens que envia e pelo respeito às regras do WhatsApp e à legislação (incluindo a LGPD e as regras contra spam). O teste grátis dá direito a 10 leads. Para ver o número do WhatsApp e mandar mensagens, é preciso assinar o Pro ou o Ultra. Os planos pagos duram 30 dias, são pagos uma única vez via Pix e não renovam sozinhos. O pagamento é feito no checkout da Cakto e o plano é liberado sozinho quando o pagamento é aprovado. Se a liberação demorar, o administrador pode confirmar o pagamento manualmente.",
+    body: "O WebHunter é uma ferramenta de prospecção comercial: ele reúne empresas reais com telefone público e ajuda você a entrar em contato oferecendo seus serviços. Você é responsável pelas mensagens que envia e pelo respeito às regras do WhatsApp e à legislação (incluindo a LGPD e as regras contra spam). O teste grátis dá direito a 10 leads. Para ver o número do WhatsApp e mandar mensagens, é preciso assinar um plano. Os planos pagos duram 30 dias, são pagos uma única vez via Pix e não renovam sozinhos. O pagamento é feito no checkout da Cakto e o plano é liberado sozinho quando o pagamento é aprovado. Se a liberação demorar, o administrador pode confirmar o pagamento manualmente.",
   },
   privacidade: {
     title: "Política de privacidade",
@@ -788,7 +796,7 @@ function bindCompanyCards(companies, refresh) {
 function openSendBlockedModal(kind) {
   const phone = kind === "phone";
   openModal(`
-    <h2 class="font-display" style="margin-top:0">${phone ? "Pra ver o número e mandar mensagem, assine o Pro ou o Ultra" : "Pra mandar mensagem, assine o Pro ou o Ultra"}</h2>
+    <h2 class="font-display" style="margin-top:0">${phone ? "Pra ver o número e mandar mensagem, assine um plano" : "Pra mandar mensagem, assine um plano"}</h2>
     <p>${phone ? "No teste grátis você vê as empresas, mas o número do WhatsApp e o envio de mensagens são só para quem tem plano pago." : "No teste grátis você busca e acha as empresas, mas mandar mensagem no WhatsApp é só para quem tem plano pago."}</p>
     <div class="row">
       <button type="button" class="btn btn-ghost" data-close>Cancelar</button>
@@ -873,14 +881,14 @@ async function screenHome() {
   const pending = mine.requests.find((r) => r.status === "pendente");
   const rejected = mine.requests.find((r) => r.status === "recusado");
   const planCard = d.plan === "active"
-    ? `<section class="card"><h2 class="font-display">Plano ${d.planTier === "ultra" ? "Ultra" : "Pro"} ativo</h2>
-       <p>Seu acesso completo está liberado${d.planMaterial ? ", incluindo o material Como vender sites com IA" : ""}${d.planExpiresAt ? `, válido até <b>${new Date(d.planExpiresAt).toLocaleDateString("pt-BR")}</b>` : ""}. Hoje restam <b>${Math.max(0, d.searchesRemainingToday)}</b> buscas e <b>${Math.max(0, d.sendsRemainingToday)}</b> envios do seu plano.</p></section>`
+    ? `<section class="card"><h2 class="font-display">Plano ${planName(d.planTier)} ativo</h2>
+       <p>Seu acesso completo está liberado${d.planMaterial ? ", incluindo o material Como vender sites com IA" : ""}${d.planExpiresAt ? `, válido até <b>${new Date(d.planExpiresAt).toLocaleDateString("pt-BR")}</b>` : ""}. Restam <b>${Math.max(0, d.companiesRemaining)}</b> empresas no seu plano (${d.companiesUsed}/${d.companiesLimit} no mês) e <b>${Math.max(0, d.sendsRemainingToday)}</b> envios hoje.</p></section>`
     : `<section class="card"><h2 class="font-display">Teste grátis</h2>
-       <p>Restam <b>${Math.max(0, d.leadsRemaining)}</b> leads com WhatsApp no teste grátis. Para ver o número e mandar mensagens, assine o Pro ou o Ultra.</p>
+       <p>Restam <b>${Math.max(0, d.leadsRemaining)}</b> leads com WhatsApp no teste grátis. Para ver o número e mandar mensagens, assine um plano.</p>
        <button type="button" class="btn btn-green" id="home-pix">Liberar acesso completo com Pix</button></section>`;
   const paymentCard = pending
     ? `<section class="card" style="border-color:var(--warn)"><h3 class="font-display" style="margin-bottom:4px">Pagamento aguardando confirmação</h3>
-       <p class="small">Seu pedido do plano ${pending.tier === "ultra" ? "Ultra" : "Pro"} (${brl(pending.totalCents / 100)}) foi enviado. O administrador confere o Pix no extrato do banco e libera seu acesso. Nada é liberado antes dessa confirmação.</p></section>`
+       <p class="small">Seu pedido do plano ${planName(pending.tier)} (${brl(pending.totalCents / 100)}) foi enviado. O administrador confere o Pix no extrato do banco e libera seu acesso. Nada é liberado antes dessa confirmação.</p></section>`
     : rejected
       ? `<section class="card" style="border-color:var(--red)"><h3 class="font-display" style="margin-bottom:4px">Pagamento não confirmado</h3>
        <p class="small">O administrador não encontrou o Pix do seu último pedido no extrato. Confira o pagamento e, se estiver tudo certo, envie um novo pedido na área do Pix.</p></section>`
@@ -919,12 +927,13 @@ async function screenHome() {
   // Contadores de uso ("Limite do plano atual", estilo DevLeads), todos com
   // números reais do servidor: teste grátis mostra leads X/10 e mensagens
   // (0, só no plano pago — ou X/200 para o admin, que pode enviar); plano
-  // pago mostra buscas e envios de hoje com o limite do dia.
+  // pago mostra empresas reveladas no mês (X/150, X/400, X/800 ou X/1.200),
+  // envios de hoje e o total de leads encontrados.
   const usageRows = d.plan === "active"
     ? `
-      <div class="dv-usage-row"><div class="dv-usage-head"><span class="dv-usage-label">Buscas hoje</span><span class="dv-usage-value">${d.searchesToday}/${d.searchLimitPerDay}</span></div><div class="dv-bar"><span style="width:${Math.min(100, Math.round((d.searchesToday / d.searchLimitPerDay) * 100))}%"></span></div></div>
+      <div class="dv-usage-row"><div class="dv-usage-head"><span class="dv-usage-label">Empresas no plano</span><span class="dv-usage-value">${d.companiesUsed}/${d.companiesLimit}</span></div><div class="dv-bar"><span style="width:${Math.min(100, Math.round((d.companiesUsed / d.companiesLimit) * 100))}%"></span></div></div>
       <div class="dv-usage-row"><div class="dv-usage-head"><span class="dv-usage-label">Envios hoje</span><span class="dv-usage-value">${d.sentToday}/${d.sendLimitPerDay}</span></div><div class="dv-bar"><span style="width:${Math.min(100, Math.round((d.sentToday / d.sendLimitPerDay) * 100))}%"></span></div></div>
-      <div class="dv-usage-row"><div class="dv-usage-head"><span class="dv-usage-label">Leads encontrados</span><span class="dv-usage-value">${d.leadsUsed}</span></div></div>`
+      <div class="dv-usage-row"><div class="dv-usage-head"><span class="dv-usage-label">Leads encontrados no total</span><span class="dv-usage-value">${d.discoveredCount}</span></div></div>`
     : `
       <div class="dv-usage-row"><div class="dv-usage-head"><span class="dv-usage-label">Leads com WhatsApp</span><span class="dv-usage-value">${d.leadsUsed}/${d.leadsLimit}</span></div><div class="dv-bar"><span style="width:${Math.min(100, Math.round((d.leadsUsed / d.leadsLimit) * 100))}%"></span></div></div>
       ${d.canSend
@@ -1013,14 +1022,14 @@ async function screenSearch() {
   const d = await api("/api/dashboard");
   // Cota zerada: o botão nem deixa buscar (antes, a busca rodava e voltava
   // 0). No teste grátis a cota é de leads com WhatsApp revelados; no plano
-  // pago, de buscas do dia. O servidor continua barrando por segurança.
+  // pago, de empresas reveladas no mês. O servidor continua barrando por segurança.
   const trialExhausted = d.plan === "trial" && d.leadsRemaining <= 0;
-  const paidExhausted = d.plan === "active" && d.searchesRemainingToday <= 0;
+  const paidExhausted = d.plan === "active" && d.companiesRemaining <= 0;
   const searchDisabled = trialExhausted || paidExhausted;
   const exhaustedHint = trialExhausted
     ? "Seus 10 leads do teste grátis já foram revelados. Libere o acesso completo com Pix para continuar buscando."
     : paidExhausted
-      ? `Você atingiu o limite de ${d.searchLimitPerDay} buscas de hoje do plano ${d.planTier === "ultra" ? "Ultra" : "Pro"}. O limite renova amanhã.`
+      ? `Você usou as ${d.companiesLimit} empresas do seu plano ${planName(d.planTier)}. ${PLAN_NEXT[d.planTier] ? `Renove ou suba para o ${PLAN_NEXT[d.planTier]}.` : "Renove para continuar buscando."}`
       : "";
   // Seletores de Estado e Cidade: "" no estado = Brasil todo; cidade nula =
   // todas as cidades (do estado escolhido ou do Brasil todo).
@@ -1575,7 +1584,7 @@ async function screenTemplates() {
 
 async function screenPrompts() {
   // Vitrine para todo mundo, uso só para quem pagou: o servidor devolve os
-  // 13 prompts com o texto para Pro/Ultra ativo ou admin, e sem o texto
+  // 13 prompts com o texto para plano pago ativo ou admin, e sem o texto
   // para o teste grátis. Quem não pagou vê os cartões e as prévias, mas os
   // botões de usar ficam bloqueados com cadeado.
   let d;
@@ -1587,8 +1596,8 @@ async function screenPrompts() {
       root().innerHTML = `
         <section class="card" style="text-align:center;padding:28px 20px">
           <span class="menu-badge lock-badge">PRO</span>
-          <h2 class="font-display" style="margin:14px 0 8px">Prompts de sites é só para quem tem o plano Pro ou Ultra</h2>
-          <p class="small muted" style="margin:0 0 16px">Os 13 prompts prontos para criar o site do cliente na IA, com a prévia de cada site, são um recurso do plano pago. Libere o Pro ou o Ultra e use todos eles.</p>
+          <h2 class="font-display" style="margin:14px 0 8px">Prompts de sites é só para quem tem um plano pago</h2>
+          <p class="small muted" style="margin:0 0 16px">Os 13 prompts prontos para criar o site do cliente na IA, com a prévia de cada site, são um recurso do plano pago. Libere um plano e use todos eles.</p>
           <button type="button" class="btn btn-green" id="prompts-plans">Ver planos</button>
         </section>`;
       $("#prompts-plans").addEventListener("click", openPix);
@@ -1600,7 +1609,7 @@ async function screenPrompts() {
   const canUse = d.canUse === true;
   function lockedPrompt() {
     const errEl = $("#prompt-copy-error");
-    errEl.textContent = "Esse prompt é só para quem tem o plano Pro ou Ultra.";
+    errEl.textContent = "Esse prompt é só para quem tem um plano pago.";
     errEl.hidden = false;
     openPix();
   }
@@ -1609,7 +1618,7 @@ async function screenPrompts() {
     ${canUse ? "" : `
     <section class="card prompts-upgrade">
       <span class="menu-badge lock-badge">PRO</span>
-      <p style="margin:12px 0"><b>Para usar os prompts, libere o Pro ou o Ultra</b><br><span class="small muted">Você pode ver os 13 prompts e as prévias, mas o texto completo e a cópia são só para quem tem o plano pago.</span></p>
+      <p style="margin:12px 0"><b>Para usar os prompts, libere um plano</b><br><span class="small muted">Você pode ver os 13 prompts e as prévias, mas o texto completo e a cópia são só para quem tem o plano pago.</span></p>
       <button type="button" class="btn btn-green" id="prompts-plans">Ver planos</button>
     </section>`}
     <p class="small" id="prompt-copy-error" style="color:#b91c1c;font-weight:700" hidden></p>
@@ -1789,7 +1798,7 @@ function maskCelular(value) {
   return `(${d.slice(0, 2)}) ${d.slice(2, 7)}-${d.slice(7)}`;
 }
 
-const PLAN_PRICES = { pro: 19.9, ultra: 34.9 };
+const PLAN_PRICES = { pro: 19.9, ultra: 34.9, mega: 59.9, master: 99.9 };
 const MATERIAL_PRICE = 10;
 // Taxa de serviço da Cakto no Pix (R$ 0,99 em todos os checkouts, conferida
 // ao vivo em 2026-12-07). Só aparece no total exibido aqui: não entra no
@@ -1811,7 +1820,7 @@ async function openPix() {
   let ckOpened = false;
   let ckKitViaBump = false;
   const benefits = () => [
-    tier === "ultra" ? "Até 700 leads com WhatsApp por dia" : "Até 350 leads com WhatsApp por dia",
+    `${PLAN_LIMITS[tier]} empresas por mês`,
     "Até 200 envios de WhatsApp por dia",
     "Acompanhamento de quem foi contatado e respondeu",
     "Suporte dentro do app",
@@ -1819,20 +1828,28 @@ async function openPix() {
   const total = () => PLAN_PRICES[tier] + (material ? MATERIAL_PRICE : 0) + CAKTO_PIX_FEE;
 
   function render() {
-    const planName = tier === "ultra" ? "Ultra" : "Pro";
+    const planNameLabel = planName(tier);
     let inner = "";
     if (step === "planos") {
       inner = `
         <h2 class="font-display" style="margin-top:0">Escolha o plano · 30 dias</h2>
         <button type="button" class="plan ${tier === "pro" ? "on" : ""}" data-tier="pro">
           <b>Pro</b><span class="price">${brl(PLAN_PRICES.pro)}</span>
-          <span class="small">350 buscas por dia · 200 envios por dia</span>
+          <span class="small">150 empresas por mês · 200 envios por dia</span>
         </button>
         <button type="button" class="plan ${tier === "ultra" ? "on" : ""}" data-tier="ultra">
           <b>Ultra</b> <span class="chip green">Recomendado</span><span class="price">${brl(PLAN_PRICES.ultra)}</span>
-          <span class="small">700 buscas por dia · 200 envios por dia</span>
+          <span class="small">400 empresas por mês · 200 envios por dia</span>
         </button>
-        <p class="small muted">O Pro e o Ultra incluem a aba Prompts de sites, com todos os prompts liberados (na versão do navegador).</p>
+        <button type="button" class="plan" data-tier="mega" disabled>
+          <b>Mega</b> <span class="chip">Em breve</span><span class="price">${brl(PLAN_PRICES.mega)}</span>
+          <span class="small">800 empresas por mês · 200 envios por dia</span>
+        </button>
+        <button type="button" class="plan" data-tier="master" disabled>
+          <b>Master</b> <span class="chip">Em breve</span><span class="price">${brl(PLAN_PRICES.master)}</span>
+          <span class="small">1.200 empresas por mês · 200 envios por dia</span>
+        </button>
+        <p class="small muted">Todos os planos incluem a aba Prompts de sites, com todos os prompts liberados (na versão do navegador).</p>
         <p class="small muted">Pagamento único por Pix. Nada renova sozinho.</p>
         <div class="material-box">
           <label class="check-row" style="margin:0">
@@ -1850,16 +1867,16 @@ async function openPix() {
     } else {
       inner = `
         <h2 class="font-display" style="margin-top:0">Pagamento</h2>
-        ${dash.leadsRemaining >= 0 ? `<div class="card" style="border-color:#fbbf24"><h3 class="font-display" style="margin:0 0 4px">Teste grátis</h3><p class="small" style="margin:0">Restam ${dash.leadsRemaining} leads com WhatsApp no teste grátis. Para ver o número e mandar mensagens, assine o Pro ou o Ultra.</p></div>` : ""}
+        ${dash.leadsRemaining >= 0 ? `<div class="card" style="border-color:#fbbf24"><h3 class="font-display" style="margin:0 0 4px">Teste grátis</h3><p class="small" style="margin:0">Restam ${dash.leadsRemaining} leads com WhatsApp no teste grátis. Para ver o número e mandar mensagens, assine um plano.</p></div>` : ""}
         <div class="card" style="margin-top:12px">
-          <h3 class="font-display" style="margin:0 0 6px">Plano ${planName}</h3>
+          <h3 class="font-display" style="margin:0 0 6px">Plano ${planNameLabel}</h3>
           <ul class="small" style="margin:0;padding-left:18px">${benefits().map((b) => `<li>${esc(b)}</li>`).join("")}</ul>
           <p style="font-weight:800;font-size:18px;margin:10px 0 0">Total no Pix: ${brl(total())}</p>
           <p class="small muted" style="margin:4px 0 0">Inclui a taxa de serviço de ${brl(CAKTO_PIX_FEE)} da Cakto no Pix.</p>
         </div>
         <div class="card" style="margin-top:12px">
           <h3 class="font-display" style="margin:0 0 6px">Pagar com a Cakto</h3>
-          <p class="small" style="margin:0">Você paga no checkout seguro da Cakto, por Pix ou cartão. Quem recebe o Pix é a Cakto, e o checkout leva a marca WebHunter. Assim que o pagamento for aprovado, seu plano ${planName} é liberado sozinho aqui no app, em até alguns minutos, sem você precisar fazer mais nada.</p>
+          <p class="small" style="margin:0">Você paga no checkout seguro da Cakto, por Pix ou cartão. Quem recebe o Pix é a Cakto, e o checkout leva a marca WebHunter. Assim que o pagamento for aprovado, seu plano ${planNameLabel} é liberado sozinho aqui no app, em até alguns minutos, sem você precisar fazer mais nada.</p>
           ${material && ckKitViaBump ? `<p class="small" style="margin:8px 0 0">Na tela da Cakto, marque o material Como vender sites com IA (+ ${brl(MATERIAL_PRICE)}) para incluir na compra.</p>` : ""}
           ${ckError ? `<p class="error" role="alert">${esc(ckError)}</p>` : ""}
           ${ckOpened ? `<p class="ok-msg" role="status">O checkout da Cakto abriu em outra aba. Depois de pagar, volte aqui: seu plano libera sozinho. Se não liberar em alguns minutos, fale com o suporte na tela Ajuda.</p>` : ""}
@@ -1934,7 +1951,7 @@ async function screenAccount() {
       <p style="margin:4px 0"><b>${esc(me.user.name)}</b></p>
       <p class="small muted" style="margin:2px 0">${esc(me.user.email)}</p>
       <p class="small" style="margin:6px 0">
-        <span class="chip ${me.user.plan === "active" ? "green" : "amber"}">${me.user.plan === "active" ? `Plano ${me.user.planTier === "ultra" ? "Ultra" : "Pro"} ativo` : "Teste grátis"}</span>
+        <span class="chip ${me.user.plan === "active" ? "green" : "amber"}">${me.user.plan === "active" ? `Plano ${planName(me.user.planTier)} ativo` : "Teste grátis"}</span>
         ${me.user.isAdmin ? '<span class="chip green">Administrador</span>' : ""}
       </p>
       ${me.user.plan === "active" && me.user.planExpiresAt ? `<p class="small muted">Plano válido até ${esc(fmtDate(me.user.planExpiresAt))}. Vencido o prazo, a conta volta ao teste grátis até renovar.</p>` : ""}
@@ -2224,7 +2241,7 @@ async function renderAdminCakto() {
         ${d.orders.length ? d.orders.map((o) => `
           <article class="card">
             <div class="lead-head">
-              <p class="lead-name">${o.tier ? `Plano ${o.tier === "ultra" ? "Ultra" : "Pro"}${o.material ? " + material" : ""}` : o.parentOrder ? "Material (order bump)" : "Pedido"} · ${brl(o.totalCents / 100)}</p>
+              <p class="lead-name">${o.tier ? `Plano ${planName(o.tier)}${o.material ? " + material" : ""}` : o.parentOrder ? "Material (order bump)" : "Pedido"} · ${brl(o.totalCents / 100)}</p>
               <span class="chip ${o.status === "processado" ? "green" : o.status === "sem-conta" || o.status === "sem-produto" || o.status === "pendente-principal" ? "amber" : ""}">${esc(o.status)}</span>
             </div>
             <p class="small muted" style="margin:4px 0">Pedido ${esc((o.refId || o.orderId).slice(0, 13))}… · ${esc(eventLabel(o.eventType))} · ${esc(fmtDate(o.createdAt))}</p>
@@ -2336,7 +2353,7 @@ async function renderAdminKiwify() {
         ${d.orders.length ? d.orders.map((o) => `
           <article class="card">
             <div class="lead-head">
-              <p class="lead-name">${o.tier ? `Plano ${o.tier === "ultra" ? "Ultra" : "Pro"}${o.material ? " + material" : ""}` : "Pedido"} · ${brl(o.totalCents / 100)}</p>
+              <p class="lead-name">${o.tier ? `Plano ${planName(o.tier)}${o.material ? " + material" : ""}` : "Pedido"} · ${brl(o.totalCents / 100)}</p>
               <span class="chip ${o.status === "processado" ? "green" : o.status === "sem-conta" || o.status === "sem-produto" ? "amber" : ""}">${esc(o.status)}</span>
             </div>
             <p class="small muted" style="margin:4px 0">Pedido ${esc(o.orderId.slice(0, 13))}… · ${esc(eventLabel(o.eventType))} · ${esc(fmtDate(o.createdAt))}</p>
@@ -2671,6 +2688,8 @@ async function renderAdminOverview(content) {
           <div><div class="stat-num">${o.confirmedPayments}</div><div class="stat-label">pagamentos confirmados</div></div>
           <div><div class="stat-num">${o.proSales}</div><div class="stat-label">vendas do Pro</div></div>
           <div><div class="stat-num">${o.ultraSales}</div><div class="stat-label">vendas do Ultra</div></div>
+          <div><div class="stat-num">${o.megaSales}</div><div class="stat-label">vendas do Mega</div></div>
+          <div><div class="stat-num">${o.masterSales}</div><div class="stat-label">vendas do Master</div></div>
           <div><div class="stat-num">${o.materialSales}</div><div class="stat-label">materiais vendidos</div></div>
           <div><div class="stat-num">${o.pendingPayments}</div><div class="stat-label">pedidos pendentes</div></div>
         </div>
@@ -2699,7 +2718,7 @@ async function renderAdminPayments(content) {
         ${p.source === "cakto" ? '<span class="chip green">Cakto</span>' : p.source === "kiwify" ? '<span class="chip green">Kiwify</span>' : p.source === "mercado-pago" ? '<span class="chip">Mercado Pago</span>' : ""}
       </div>
       <p class="small" style="margin:4px 0">Conta: ${esc(p.userName)} · ${esc(p.userEmail)}</p>
-      <p class="small" style="margin:2px 0">Plano ${p.tier === "ultra" ? "Ultra" : "Pro"}${p.material ? " + material Como vender sites com IA" : ""} · <b>${brl(p.totalCents / 100)}</b></p>
+      <p class="small" style="margin:2px 0">Plano ${planName(p.tier)}${p.material ? " + material Como vender sites com IA" : ""} · <b>${brl(p.totalCents / 100)}</b></p>
       ${p.payerPhone ? `<p class="small" style="margin:2px 0">Celular de quem pagou: ${esc(p.payerPhone)}</p>` : ""}
       <p class="small muted" style="margin:2px 0">Pedido em ${esc(fmtDate(p.createdAt))}${p.decidedAt ? ` · decidido em ${esc(fmtDate(p.decidedAt))}` : ""}</p>
       ${p.status === "pendente" ? `
@@ -2737,10 +2756,12 @@ async function renderAdminUsers(content) {
           ${usersData.users.map((u) => `
             <tr>
               <td><b>${esc(u.name)}</b><br><span class="muted">${esc(u.email)}</span><br><span class="muted">desde ${esc(fmtDate(u.createdAt))}</span>${u.isAdmin ? '<br><span class="chip green">Administrador</span>' : ""}</td>
-              <td>${u.plan === "active" ? `Ativo (${u.planTier === "ultra" ? "Ultra" : "Pro"})${u.planExpiresAt ? `<br><span class="muted">até ${esc(fmtDate(u.planExpiresAt))}</span>` : ""}` : u.planExpired ? `<span class="chip amber">Plano vencido</span>` : "Teste grátis"}</td>
+              <td>${u.plan === "active" ? `Ativo (${planName(u.planTier)})${u.planExpiresAt ? `<br><span class="muted">até ${esc(fmtDate(u.planExpiresAt))}</span>` : ""}` : u.planExpired ? `<span class="chip amber">Plano vencido</span>` : "Teste grátis"}</td>
               <td>
                 ${u.plan !== "active" ? `<button type="button" class="btn btn-navy small" data-activate="${u.id}">Liberar Pro</button>
-                <button type="button" class="btn btn-ghost small" data-activate-ultra="${u.id}">Liberar Ultra</button>`
+                <button type="button" class="btn btn-ghost small" data-activate-ultra="${u.id}">Liberar Ultra</button>
+                <button type="button" class="btn btn-ghost small" data-activate-mega="${u.id}">Liberar Mega</button>
+                <button type="button" class="btn btn-ghost small" data-activate-master="${u.id}">Liberar Master</button>`
                 : `<button type="button" class="btn btn-danger small" data-revoke="${u.id}">Voltar ao teste</button>`}
               </td>
             </tr>`).join("")}
@@ -2755,6 +2776,18 @@ async function renderAdminUsers(content) {
   root().querySelectorAll("[data-activate-ultra]").forEach((b) =>
     b.addEventListener("click", async () => {
       try { await post(`/api/admin/users/${b.getAttribute("data-activate-ultra")}/activate`, { tier: "ultra" }); toast("Plano Ultra liberado."); screenAdmin("usuarios"); }
+      catch (e) { toast(e.message); }
+    }),
+  );
+  root().querySelectorAll("[data-activate-mega]").forEach((b) =>
+    b.addEventListener("click", async () => {
+      try { await post(`/api/admin/users/${b.getAttribute("data-activate-mega")}/activate`, { tier: "mega" }); toast("Plano Mega liberado."); screenAdmin("usuarios"); }
+      catch (e) { toast(e.message); }
+    }),
+  );
+  root().querySelectorAll("[data-activate-master]").forEach((b) =>
+    b.addEventListener("click", async () => {
+      try { await post(`/api/admin/users/${b.getAttribute("data-activate-master")}/activate`, { tier: "master" }); toast("Plano Master liberado."); screenAdmin("usuarios"); }
       catch (e) { toast(e.message); }
     }),
   );
