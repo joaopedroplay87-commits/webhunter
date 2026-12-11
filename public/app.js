@@ -901,9 +901,23 @@ function renderScreen() {
 }
 
 async function screenHome() {
-  const [d, mine] = await Promise.all([api("/api/dashboard"), api("/api/my-payment-requests")]);
+  const [d, mine, compData] = await Promise.all([api("/api/dashboard"), api("/api/my-payment-requests"), api("/api/companies").catch(() => null)]);
   dashCache = d;
   renderSidebarPlan();
+  // Primeiro lead da lista (mesma ordem da tela Meus leads: cidade da
+  // busca mais recente em primeiro, depois o mais novo). Só leads já
+  // revelados contam — a lista crua inclui empresas ainda não reveladas.
+  let firstLead = null;
+  if (compData && Array.isArray(compData.companies)) {
+    const lastSet = new Set(compData.lastSearchPlaces ?? []);
+    const discovered = compData.companies.filter((c) => c.discovered);
+    discovered.sort((a, b) => {
+      const pin = Number(lastSet.has(`${b.city}|${b.state}`)) - Number(lastSet.has(`${a.city}|${a.state}`));
+      if (pin !== 0) return pin;
+      return (b.discoveredAt ?? "").localeCompare(a.discoveredAt ?? "") || a.name.localeCompare(b.name);
+    });
+    firstLead = discovered[0] || null;
+  }
   const pending = mine.requests.find((r) => r.status === "pendente");
   const rejected = mine.requests.find((r) => r.status === "recusado");
   // Saudação com selo do plano (estilo DevLeads): vira o cabeçalho do
@@ -914,9 +928,18 @@ async function screenHome() {
   const greetSeal = d.plan === "active" ? `Plano ${planName(d.planTier)}` : "Teste grátis";
   const greetBlock = `
     <div class="dv-greet">
-      <div><p class="kicker">Início</p><h2 class="font-display">${esc(greetWord)}${firstName ? `, ${esc(firstName)}` : ""}</h2></div>
+      <div><p class="kicker">Central de prospecção</p><h2 class="font-display">${esc(greetWord)}${firstName ? `, ${esc(firstName)}` : ""}</h2></div>
       <span class="dv-seal">${esc(greetSeal)}</span>
     </div>`;
+  // Banner de novidade: os 13 prompts (nossos, de verdade) — abre a aba
+  // Prompts, que já aplica a regra "ver, mas não usar" no teste grátis.
+  const betaBanner = `
+    <section class="card dv-card dv-beta">
+      <p class="dv-kicker">Novidade · Em beta</p>
+      <h2 class="font-display dv-title">Seus projetos começam com um prompt melhor.</h2>
+      <p class="dv-progress">São 13 prompts prontos para criar sites com IA: escolha o modelo, copie e adapte para o cliente.</p>
+      <button type="button" class="btn btn-green" id="home-prompts" style="width:auto">Ver os 13 prompts</button>
+    </section>`;
   const planCard = d.plan === "active"
     ? `<section class="card"><p class="kicker">Seu plano</p><h2 class="font-display">Plano ${planName(d.planTier)} ativo</h2>
        <p>Seu acesso completo está liberado${d.planMaterial ? ", incluindo o material Como vender sites com IA" : ""}${d.planExpiresAt ? `, válido até <b>${new Date(d.planExpiresAt).toLocaleDateString("pt-BR")}</b>` : ""}.</p>
@@ -946,23 +969,81 @@ async function screenHome() {
       <p class="dv-kicker">Comece por aqui</p>
       <h2 class="font-display dv-title">Configure sua máquina de vendas</h2>
       <p class="dv-progress">${stepsDone} de 3 concluídos</p>
-      <div>
-        <button type="button" class="dv-step${step1Done ? " done" : ""}" id="dv-step-1">
+      <div class="dv-steps">
+        <div class="dv-step">
           <span class="dv-check${step1Done ? " done" : ""}">${step1Done ? "✓" : "1"}</span>
           <span class="dv-step-text"><span class="dv-step-title">Encontre empresas sem site</span><span class="dv-step-hint">${step1Done ? `${d.discoveredCount} ${d.discoveredCount === 1 ? "lead encontrado" : "leads encontrados"}` : "Busque por segmento e cidade"}</span></span>
-          <span class="dv-arrow">›</span>
-        </button>
-        <button type="button" class="dv-step${step2Done ? " done" : ""}" id="dv-step-2">
+          <button type="button" class="dv-step-link" id="dv-step-1-link">Fazer 1ª Busca →</button>
+        </div>
+        <div class="dv-step">
           <span class="dv-check${step2Done ? " done" : ""}">${step2Done ? "✓" : "2"}</span>
           <span class="dv-step-text"><span class="dv-step-title">Gere uma abordagem</span><span class="dv-step-hint">${step2Done ? "Sua abordagem está pronta" : "Monte ou personalize seu modelo de mensagem"}</span></span>
-          <span class="dv-arrow">›</span>
-        </button>
-        <button type="button" class="dv-step${step3Done ? " done" : ""}" id="dv-step-3">
+          <button type="button" class="dv-step-link" id="dv-step-2-link">Ver Meus Leads →</button>
+        </div>
+        <div class="dv-step">
           <span class="dv-check${step3Done ? " done" : ""}">${step3Done ? "✓" : "3"}</span>
           <span class="dv-step-text"><span class="dv-step-title">Envie no WhatsApp e feche o contrato</span><span class="dv-step-hint">${step3Done ? `${d.sentTotal} ${d.sentTotal === 1 ? "mensagem enviada" : "mensagens enviadas"}` : "Abra um lead e chame no WhatsApp"}</span></span>
-          <span class="dv-arrow">›</span>
-        </button>
+          <button type="button" class="dv-step-link" id="dv-step-3-link">Enviar agora →</button>
+        </div>
       </div>
+    </section>`;
+  // Faixa "Sua abordagem está pronta": só quando há lead E a abordagem
+  // já está pronta (passo 2). O botão abre o modal de abordagem dele de
+  // verdade — o modal respeita o bloqueio do teste (sem número, sem envio).
+  const approachStrip = (firstLead && step2Done) ? `
+    <div class="dv-strip">
+      <p>Sua abordagem está pronta. Enviar agora para <b>${esc(firstLead.name)}</b>?</p>
+      <button type="button" class="btn btn-green" id="home-approach-now" style="width:auto">Enviar agora</button>
+    </div>` : "";
+  // Banner "Pipeline em movimento" (estilo DevLeads): grade fina ao fundo
+  // (remete à malha de mapa — é isso que dá a sensação de "mundo" no
+  // painel deles) + coluna "O que muda agora". O botão vai para Meus
+  // leads por enquanto — o CRM em kanban ainda não existe, não há link
+  // morto.
+  const pipelineCard = `
+    <section class="card dv-card dv-pipeline">
+      <div class="dv-pipe-grid">
+        <div>
+          <p class="dv-kicker">Pipeline em movimento</p>
+          <h2 class="font-display dv-title">Seus leads não somem quando a aba fecha.</h2>
+          <p class="dv-progress">Todo lead que você revela fica salvo em Meus leads, com status e anotações, até você fechar ou perder.</p>
+          <button type="button" class="btn btn-green" id="home-pipeline" style="width:auto">Continuar no CRM →</button>
+        </div>
+        <div>
+          <p class="dv-kicker">O que muda agora</p>
+          <ul class="dv-pipe-list">
+            <li><span class="ok">✓</span> A abordagem sai pronta para cada lead</li>
+            <li><span class="ok">✓</span> Você vê quem respondeu e quem fechou</li>
+            <li><span class="ok">✓</span> Nenhum lead se perde no caminho</li>
+          </ul>
+        </div>
+      </div>
+    </section>`;
+  // "Sua próxima ação": o primeiro lead, com botão para gerar a abordagem.
+  // Quando a abordagem já está pronta, a faixa acima ocupa esse lugar —
+  // nunca os dois ao mesmo tempo, para não repetir o mesmo botão.
+  const nextActionCard = (firstLead && !step2Done) ? `
+    <section class="card dv-card">
+      <p class="dv-kicker">Sua próxima ação</p>
+      <h3 class="font-display" style="margin:0 0 4px;font-size:19px">Gere a abordagem do primeiro lead</h3>
+      <p class="dv-progress">Primeiro da lista: <b style="color:#F5F5F0">${esc(firstLead.name)}</b> · ${esc(firstLead.segment)} — ${esc(firstLead.city)}/${esc(firstLead.state)}</p>
+      <button type="button" class="btn btn-green" id="home-next-approach" style="width:auto">Gerar abordagem</button>
+    </section>` : "";
+  // "Continue de onde parou": progresso real do teste/plano em %, com o
+  // próximo passo de verdade (só dados do /api/dashboard).
+  const usedPct = Math.min(100, Math.round((d.leadsUsed / Math.max(1, d.leadsLimit)) * 100));
+  const resume = d.discoveredCount === 0
+    ? { text: "Você ainda não revelou nenhum lead. Faça sua primeira busca.", cta: "Buscar leads", target: "buscar" }
+    : d.sentTotal === 0
+      ? { text: `Você já tem ${d.discoveredCount} ${d.discoveredCount === 1 ? "lead" : "leads"}. Gere a abordagem e chame no WhatsApp.`, cta: "Ver Meus leads", target: "leads" }
+      : { text: `Você já enviou ${d.sentTotal} ${d.sentTotal === 1 ? "mensagem" : "mensagens"}. Acompanhe quem respondeu.`, cta: "Ver conversas", target: "conversas" };
+  const resumeCard = `
+    <section class="card dv-card">
+      <p class="dv-kicker">Continue de onde parou</p>
+      <div style="display:flex;align-items:baseline;gap:10px"><span class="dv-resume-num">${usedPct}%</span><span class="dv-progress" style="margin:0">${d.plan === "active" ? "do plano usado" : "do teste grátis usado"}</span></div>
+      <div class="dv-bar"><span style="width:${usedPct}%"></span></div>
+      <p class="dv-progress" style="margin-top:10px">${esc(resume.text)} ${d.plan === "active" ? `Restam <b style="color:#F5F5F0">${Math.max(0, d.companiesRemaining)}</b> empresas no plano.` : `Restam <b style="color:#F5F5F0">${Math.max(0, d.leadsRemaining)}</b> leads no teste.`}</p>
+      <button type="button" class="btn btn-green" id="home-resume" style="width:auto">${esc(resume.cta)}</button>
     </section>`;
   // Contadores de uso ("Limite do plano atual", estilo DevLeads), todos com
   // números reais do servidor: teste grátis mostra leads X/10 e mensagens
@@ -988,6 +1069,7 @@ async function screenHome() {
   $("#screen-title").style.display = "none";
   root().innerHTML = `
     ${greetBlock}
+    ${betaBanner}
     <p class="kicker">Ações rápidas</p>
     <div class="dv-actions">
       <button type="button" class="btn btn-green" id="home-search">Buscar leads</button>
@@ -996,6 +1078,10 @@ async function screenHome() {
     ${planCard}
     ${paymentCard}
     ${checklistCard}
+    ${approachStrip}
+    ${pipelineCard}
+    ${nextActionCard}
+    ${resumeCard}
     ${usageCard}
     <section class="card">
       <h2 class="font-display">Seus resultados</h2>
@@ -1021,12 +1107,22 @@ async function screenHome() {
   if (homeSearch) homeSearch.addEventListener("click", () => go("buscar"));
   const homeLeads = $("#home-leads");
   if (homeLeads) homeLeads.addEventListener("click", () => go("leads"));
-  const dvStep1 = $("#dv-step-1");
-  if (dvStep1) dvStep1.addEventListener("click", () => go("buscar"));
-  const dvStep2 = $("#dv-step-2");
-  if (dvStep2) dvStep2.addEventListener("click", () => go("mensagens"));
-  const dvStep3 = $("#dv-step-3");
-  if (dvStep3) dvStep3.addEventListener("click", () => go("leads"));
+  const homePrompts = $("#home-prompts");
+  if (homePrompts) homePrompts.addEventListener("click", () => go("prompts"));
+  const dvStep1Link = $("#dv-step-1-link");
+  if (dvStep1Link) dvStep1Link.addEventListener("click", () => go("buscar"));
+  const dvStep2Link = $("#dv-step-2-link");
+  if (dvStep2Link) dvStep2Link.addEventListener("click", () => go("leads"));
+  const dvStep3Link = $("#dv-step-3-link");
+  if (dvStep3Link) dvStep3Link.addEventListener("click", () => go("leads"));
+  const homePipeline = $("#home-pipeline");
+  if (homePipeline) homePipeline.addEventListener("click", () => go("leads"));
+  const homeResume = $("#home-resume");
+  if (homeResume) homeResume.addEventListener("click", () => go(resume.target));
+  const homeApproachNow = $("#home-approach-now");
+  if (homeApproachNow && firstLead) homeApproachNow.addEventListener("click", () => openApproach(firstLead));
+  const homeNextApproach = $("#home-next-approach");
+  if (homeNextApproach && firstLead) homeNextApproach.addEventListener("click", () => openApproach(firstLead));
 }
 
 // Os 27 estados na ordem das UFs, como aparecem na lista do seletor de Estado
