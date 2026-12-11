@@ -667,3 +667,50 @@ code.k { background: var(--bg); border: 1px solid var(--border); border-radius: 
 .ab-chips .chip-btn.on { background: #F5B301; color: #0A0A0A; border-color: #F5B301; }
 .ab-modal select, .ab-modal textarea { background: #0A0A0A; border-color: #26292B; color: #F5F5F0; }
 .ab-modal textarea { line-height: 1.55; }
+
+/* ==========================================================================
+   REFATORAÇÃO DE LAYOUT (estrutura do DevLeads, cores nossas) — 2026-12-11
+   Só layout e tipografia. Cores continuam preto #0A0A0A, painéis #16181A,
+   bordas #26292B e dourado #F5B301. Nada de verde-limão nem azul vivo.
+   ========================================================================== */
+
+/* ---- tipografia: títulos maiores e mais pesados, rótulos mono ---- */
+.screen-title { font-size: clamp(28px, 4vw, 36px); font-weight: 900; letter-spacing: -0.01em; }
+.kicker { color: #F5B301; font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 12px; letter-spacing: .18em; text-transform: uppercase; margin: 0 0 8px; font-weight: 700; }
+/* rótulos dos cartões de métricas do Início em mono caixa alta */
+.stat-card .stat-label { text-transform: uppercase; letter-spacing: .08em; font-size: 12px; font-weight: 700; }
+/* títulos das seções do menu lateral em mono espaçado */
+.drawer .group-title { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 11px; letter-spacing: .16em; }
+
+/* ---- login: cartão central sobre fundo preto com grade sutil ---- */
+.auth-wrap { background-image: linear-gradient(rgba(255,255,255,.045) 1px, transparent 1px), linear-gradient(90deg, rgba(255,255,255,.045) 1px, transparent 1px); background-size: 48px 48px; }
+.auth-kicker { color: #F5B301; font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 12px; letter-spacing: .2em; text-transform: uppercase; font-weight: 700; margin: 0 0 10px; text-align: center; }
+.auth-card h1 { font-size: 28px; font-weight: 900; letter-spacing: -0.01em; }
+
+/* ---- landing: header flutuante em pílula ---- */
+.lp-top { background: transparent; border-bottom: 0; padding: 12px 16px 0; }
+.lp-top-in { background: rgba(10,10,10,.88); border: 1px solid #26292B; border-radius: 999px; padding: 10px 20px; backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px); box-shadow: 0 8px 24px rgba(0,0,0,.35); }
+
+/* ---- landing: hero maior, com grade sutil ao fundo ---- */
+.lp-hero { background-image: linear-gradient(rgba(255,255,255,.05) 1px, transparent 1px), linear-gradient(90deg, rgba(255,255,255,.05) 1px, transparent 1px), radial-gradient(720px 300px at 50% 0%, rgba(245,179,1,.08), transparent 70%); background-size: 44px 44px, 44px 44px, auto; }
+.lp-hero h1 { font-size: clamp(36px, 6vw, 64px); font-weight: 900; letter-spacing: -0.02em; }
+.lp-hero-kicker { color: #F5B301; font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 13px; letter-spacing: .22em; text-transform: uppercase; font-weight: 700; margin: 0; }
+
+/* ---- app: cartão do plano no menu lateral (com barra de progresso) ---- */
+.side-plan { background: #0A0A0A; border: 1px solid #26292B; border-radius: 14px; padding: 12px 14px; margin: 18px 0 0; }
+.side-plan-kicker { color: #F5B301; font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 11px; letter-spacing: .16em; text-transform: uppercase; margin: 0 0 6px; font-weight: 700; }
+.side-plan-value { font-weight: 800; font-size: 15px; margin: 0; }
+.side-plan-sub { color: #9CA3A3; font-size: 12px; margin: 6px 0 0; }
+.side-plan .dv-bar { margin-top: 8px; }
+
+/* ---- Início: saudação com selo do plano e ações rápidas ---- */
+.dv-greet { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin-bottom: 16px; }
+.dv-greet h2 { font-size: clamp(26px, 4vw, 34px); font-weight: 900; letter-spacing: -0.01em; margin: 0; }
+.dv-seal { flex: none; background: #F5B301; color: #0A0A0A; border-radius: 999px; padding: 5px 12px; font-size: 11px; font-weight: 800; letter-spacing: .12em; text-transform: uppercase; font-family: ui-monospace, "SF Mono", Menlo, monospace; margin-top: 6px; }
+.dv-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 12px; }
+.dv-actions .btn { margin: 0; }
+
+/* ---- Buscar: formulário em cartão central estreito ---- */
+.sr-form { max-width: 640px; margin: 0 auto; }
+.sr-remaining { color: #9CA3A3; font-size: 14px; margin: 10px 0 0; }
+.sr-remaining b { color: #F5F5F0; }
