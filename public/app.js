@@ -922,8 +922,8 @@ async function screenHome() {
   const rejected = mine.requests.find((r) => r.status === "recusado");
   // Saudação com selo do plano (estilo DevLeads): vira o cabeçalho do
   // Início, no lugar do título genérico "Início".
-  const hour = new Date().getHours();
-  const greetWord = hour < 12 ? "Bom dia" : hour < 18 ? "Boa tarde" : "Boa noite";
+  // Saudação fixa, por pedido do João: sempre "Seja bem-vindo, {nome}".
+  const greetWord = "Seja bem-vindo";
   const firstName = (user?.displayName || user?.name || "").split(" ")[0];
   const greetSeal = d.plan === "active" ? `Plano ${planName(d.planTier)}` : "Teste grátis";
   const greetBlock = `
