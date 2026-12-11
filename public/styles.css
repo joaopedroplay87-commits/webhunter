@@ -726,7 +726,7 @@ code.k { background: var(--bg); border: 1px solid var(--border); border-radius: 
    luminoso, interior vazio, poucos pontos no topo) ---- */
 .lp-hero { overflow: hidden; }
 .lp-globe { --gs: min(1060px, 150vw); width: var(--gs); height: var(--gs); margin: 44px 0 calc(var(--gs) * -0.08) calc(50% - var(--gs) / 2); pointer-events: none; }
-.lp-globe-svg { display: block; width: 100%; height: auto; }
+.lp-globe canvas { display: block; width: 100%; height: 100%; }
 
 /* ---- landing: sem sobreposição no cabeçalho em pílula ----
    Entre 641 e 899px os 6 links do menu espremiam logo + botões e
