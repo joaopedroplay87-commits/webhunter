@@ -71,7 +71,7 @@ a { color: var(--accent); }
 .btn:disabled { opacity: 0.5; }
 .google-btn { background: var(--surface); color: var(--text); border: 1px solid var(--border); margin-top: 14px; }
 
-input[type="text"], input[type="email"], input[type="password"], input[type="tel"], select, textarea {
+input[type="text"], input[type="email"], input[type="password"], input[type="tel"], input[type="date"], select, textarea {
   width: 100%; border: 1px solid var(--border); border-radius: 12px; padding: 10px 12px;
   background: var(--surface); margin: 4px 0 12px;
 }
@@ -704,6 +704,28 @@ code.k { background: var(--bg); border: 1px solid var(--border); border-radius: 
 .side-plan-sub { color: #9CA3A3; font-size: 12px; margin: 6px 0 0; }
 .side-plan .dv-bar { margin-top: 8px; }
 
+/* ---------- Meu CRM (pipeline em kanban) ---------- */
+/* 6 colunas lado a lado no PC; no celular rolam na horizontal. Cores só
+   preto e dourado, como o resto do app. */
+.crm-board { display: flex; gap: 12px; overflow-x: auto; padding-bottom: 8px; align-items: flex-start; }
+.crm-col { flex: 0 0 260px; background: var(--surface); border: 1px solid var(--border); border-radius: 16px; padding: 12px; }
+.crm-col h3 { margin: 0; font-size: 15px; }
+@media (min-width: 1200px) {
+  .crm-board { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); overflow-x: visible; }
+  .crm-col { flex: none; }
+}
+.crm-card { display: block; width: 100%; text-align: left; background: var(--bg); border: 1px solid var(--border); border-radius: 12px; padding: 10px 12px; margin-top: 8px; cursor: pointer; color: var(--text); }
+.crm-card:hover { border-color: var(--accent); }
+.crm-card .lead-name { font-size: 15px; }
+.crm-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; width: 100%; text-align: left; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 12px 14px; margin-top: 8px; cursor: pointer; color: var(--text); }
+.crm-row:hover { border-color: var(--accent); }
+.crm-row-main { display: flex; flex-direction: column; flex: 1; min-width: 180px; }
+/* Painel de detalhe do lead: lateral no PC, modal comum no celular. */
+@media (min-width: 900px) {
+  .modal-back.crm-side-back { justify-content: flex-end; align-items: stretch; padding: 0; }
+  .modal-back.crm-side-back .modal.crm-side { max-width: 480px; width: 480px; border-radius: 0; max-height: none; height: 100%; }
+}
+
 /* ---- Início: saudação com selo do plano e ações rápidas ---- */
 .dv-greet { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin-bottom: 16px; }
 .dv-greet h2 { font-size: clamp(26px, 4vw, 34px); font-weight: 900; letter-spacing: -0.01em; margin: 0; }
@@ -755,6 +777,12 @@ code.k { background: var(--bg); border: 1px solid var(--border); border-radius: 
 .dv-step:first-of-type { border-top: 1px solid #26292B; }
 .dv-step-link { background: none; border: 0; padding: 0; margin-top: auto; color: #F5B301; font-weight: 800; font-size: 14px; cursor: pointer; font-family: inherit; }
 .dv-step-link:hover { text-decoration: underline; }
+
+/* ---- Início: Motor de Evolução (seção expansível) ---- */
+.dv-evo-toggle { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; width: 100%; background: none; border: 0; padding: 0; cursor: pointer; color: #F5F5F0; text-align: left; font-family: inherit; }
+.dv-evo-toggle .dv-kicker { display: block; }
+#evo-chev { color: #F5B301; font-size: 18px; line-height: 1.4; flex: none; }
+#evo-body { margin-top: 12px; }
 
 /* ---- Início: faixa "Sua abordagem está pronta" ---- */
 .dv-strip { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; background: rgba(245,179,1,.10); border: 1px solid rgba(245,179,1,.40); border-radius: 14px; padding: 14px 16px; margin-top: 12px; }
