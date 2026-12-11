@@ -560,3 +560,28 @@ code.k { background: var(--bg); border: 1px solid var(--border); border-radius: 
   .onb-card { padding: 22px 18px; }
   .onb-sub { font-size: 17px; }
 }
+
+/* Início: checklist e contadores no estilo DevLeads — cartões sempre
+   escuros (#16181A), com verde-limão #B8F135 nos ✓ e nas barras. Escopado
+   em .dv-*, não mexe nos cartões claros de "Seus resultados" e
+   "Desempenho dos envios". */
+.dv-card { background: #16181A; border-color: #26292B; color: #F5F5F0; }
+.dv-kicker { color: #B8F135; font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 12px; letter-spacing: 2px; text-transform: uppercase; margin: 0 0 8px; font-weight: 700; }
+.dv-card h2.dv-title { color: #F5F5F0; font-size: 20px; margin: 0 0 4px; }
+.dv-progress { color: #9CA3A3; font-size: 13px; margin: 0 0 12px; }
+.dv-step { display: flex; align-items: center; gap: 12px; width: 100%; background: transparent; border: 0; border-top: 1px solid #26292B; padding: 12px 0; cursor: pointer; text-align: left; color: #F5F5F0; }
+.dv-step:first-of-type { border-top: 0; }
+.dv-check { flex: 0 0 28px; width: 28px; height: 28px; border-radius: 50%; border: 2px solid #9CA3A3; color: #9CA3A3; display: flex; align-items: center; justify-content: center; font-weight: 800; font-size: 14px; }
+.dv-check.done { background: #B8F135; border-color: #B8F135; color: #0A0A0A; }
+.dv-step-text { flex: 1; min-width: 0; }
+.dv-step-title { display: block; font-weight: 700; font-size: 15px; }
+.dv-step-hint { display: block; color: #9CA3A3; font-size: 13px; margin-top: 2px; }
+.dv-arrow { color: #9CA3A3; font-size: 20px; line-height: 1; }
+.dv-usage-row { padding: 10px 0; border-top: 1px solid #26292B; }
+.dv-usage-row:first-child { border-top: 0; }
+.dv-usage-head { display: flex; justify-content: space-between; gap: 12px; font-size: 14px; }
+.dv-usage-label { color: #F5F5F0; font-weight: 600; }
+.dv-usage-value { color: #F5F5F0; font-weight: 800; white-space: nowrap; }
+.dv-usage-sub { color: #9CA3A3; font-size: 13px; margin: 2px 0 0; }
+.dv-bar { height: 8px; border-radius: 99px; background: #26292B; margin-top: 8px; overflow: hidden; }
+.dv-bar > span { display: block; height: 100%; background: #B8F135; border-radius: 99px; }

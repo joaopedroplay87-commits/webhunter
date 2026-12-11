@@ -712,6 +712,56 @@ async function screenHome() {
       ? `<section class="card" style="border-color:var(--red)"><h3 class="font-display" style="margin-bottom:4px">Pagamento não confirmado</h3>
        <p class="small">O administrador não encontrou o Pix do seu último pedido no extrato. Confira o pagamento e, se estiver tudo certo, envie um novo pedido na área do Pix.</p></section>`
       : "";
+  // Checklist "Configure sua máquina de vendas" (estilo DevLeads): cada
+  // passo ganha ✓ quando a ação já aconteceu de verdade, com dados do
+  // servidor — passo 1: já descobriu lead; passo 2: personalizou um modelo
+  // de mensagem ou já enviou (a abordagem estava pronta); passo 3: enviou.
+  const step1Done = d.discoveredCount > 0;
+  const step2Done = d.approachReady === true;
+  const step3Done = d.sentTotal > 0;
+  const stepsDone = [step1Done, step2Done, step3Done].filter(Boolean).length;
+  const checklistCard = `
+    <section class="card dv-card">
+      <p class="dv-kicker">Comece por aqui</p>
+      <h2 class="font-display dv-title">Configure sua máquina de vendas</h2>
+      <p class="dv-progress">${stepsDone} de 3 concluídos</p>
+      <div>
+        <button type="button" class="dv-step${step1Done ? " done" : ""}" id="dv-step-1">
+          <span class="dv-check${step1Done ? " done" : ""}">${step1Done ? "✓" : "1"}</span>
+          <span class="dv-step-text"><span class="dv-step-title">Encontre empresas sem site</span><span class="dv-step-hint">${step1Done ? `${d.discoveredCount} ${d.discoveredCount === 1 ? "lead encontrado" : "leads encontrados"}` : "Busque por segmento e cidade"}</span></span>
+          <span class="dv-arrow">›</span>
+        </button>
+        <button type="button" class="dv-step${step2Done ? " done" : ""}" id="dv-step-2">
+          <span class="dv-check${step2Done ? " done" : ""}">${step2Done ? "✓" : "2"}</span>
+          <span class="dv-step-text"><span class="dv-step-title">Gere uma abordagem</span><span class="dv-step-hint">${step2Done ? "Sua abordagem está pronta" : "Monte ou personalize seu modelo de mensagem"}</span></span>
+          <span class="dv-arrow">›</span>
+        </button>
+        <button type="button" class="dv-step${step3Done ? " done" : ""}" id="dv-step-3">
+          <span class="dv-check${step3Done ? " done" : ""}">${step3Done ? "✓" : "3"}</span>
+          <span class="dv-step-text"><span class="dv-step-title">Envie no WhatsApp e feche o contrato</span><span class="dv-step-hint">${step3Done ? `${d.sentTotal} ${d.sentTotal === 1 ? "mensagem enviada" : "mensagens enviadas"}` : "Abra um lead e chame no WhatsApp"}</span></span>
+          <span class="dv-arrow">›</span>
+        </button>
+      </div>
+    </section>`;
+  // Contadores de uso ("Limite do plano atual", estilo DevLeads), todos com
+  // números reais do servidor: teste grátis mostra leads X/10 e mensagens
+  // (0, só no plano pago — ou X/200 para o admin, que pode enviar); plano
+  // pago mostra buscas e envios de hoje com o limite do dia.
+  const usageRows = d.plan === "active"
+    ? `
+      <div class="dv-usage-row"><div class="dv-usage-head"><span class="dv-usage-label">Buscas hoje</span><span class="dv-usage-value">${d.searchesToday}/${d.searchLimitPerDay}</span></div><div class="dv-bar"><span style="width:${Math.min(100, Math.round((d.searchesToday / d.searchLimitPerDay) * 100))}%"></span></div></div>
+      <div class="dv-usage-row"><div class="dv-usage-head"><span class="dv-usage-label">Envios hoje</span><span class="dv-usage-value">${d.sentToday}/${d.sendLimitPerDay}</span></div><div class="dv-bar"><span style="width:${Math.min(100, Math.round((d.sentToday / d.sendLimitPerDay) * 100))}%"></span></div></div>
+      <div class="dv-usage-row"><div class="dv-usage-head"><span class="dv-usage-label">Leads encontrados</span><span class="dv-usage-value">${d.leadsUsed}</span></div></div>`
+    : `
+      <div class="dv-usage-row"><div class="dv-usage-head"><span class="dv-usage-label">Leads com WhatsApp</span><span class="dv-usage-value">${d.leadsUsed}/${d.leadsLimit}</span></div><div class="dv-bar"><span style="width:${Math.min(100, Math.round((d.leadsUsed / d.leadsLimit) * 100))}%"></span></div></div>
+      ${d.canSend
+        ? `<div class="dv-usage-row"><div class="dv-usage-head"><span class="dv-usage-label">Envios hoje</span><span class="dv-usage-value">${d.sentToday}/${d.sendLimitPerDay}</span></div><div class="dv-bar"><span style="width:${Math.min(100, Math.round((d.sentToday / d.sendLimitPerDay) * 100))}%"></span></div></div>`
+        : `<div class="dv-usage-row"><div class="dv-usage-head"><span class="dv-usage-label">Mensagens enviadas hoje</span><span class="dv-usage-value">${d.sentToday}</span></div><p class="dv-usage-sub">Só no plano pago</p></div>`}`;
+  const usageCard = `
+    <section class="card dv-card">
+      <p class="dv-kicker">Limite do plano atual</p>
+      <div>${usageRows}</div>
+    </section>`;
   root().innerHTML = `
     <div class="grid2">
       <button type="button" class="btn btn-green" id="home-search">Buscar leads</button>
@@ -719,6 +769,8 @@ async function screenHome() {
     </div>
     ${planCard}
     ${paymentCard}
+    ${checklistCard}
+    ${usageCard}
     <section class="card">
       <h2 class="font-display">Seus resultados</h2>
       <div class="stat-cards">
@@ -743,6 +795,12 @@ async function screenHome() {
   if (homeSearch) homeSearch.addEventListener("click", () => go("buscar"));
   const homeLeads = $("#home-leads");
   if (homeLeads) homeLeads.addEventListener("click", () => go("leads"));
+  const dvStep1 = $("#dv-step-1");
+  if (dvStep1) dvStep1.addEventListener("click", () => go("buscar"));
+  const dvStep2 = $("#dv-step-2");
+  if (dvStep2) dvStep2.addEventListener("click", () => go("mensagens"));
+  const dvStep3 = $("#dv-step-3");
+  if (dvStep3) dvStep3.addEventListener("click", () => go("leads"));
 }
 
 // Os 27 estados na ordem das UFs, como aparecem na lista do seletor de Estado
