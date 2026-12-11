@@ -335,7 +335,7 @@ code.k { background: var(--bg); border: 1px solid var(--border); border-radius: 
 .lp-btn.sm { padding: 9px 16px; font-size: 15px; min-height: 2.25rem; }
 .lp-btn-block { width: 100%; margin-top: 16px; }
 
-.lp-hero { text-align: center; padding: 64px 20px 36px; max-width: 1080px; margin: 0 auto; background: radial-gradient(720px 300px at 50% 0%, rgba(184,241,53,.08), transparent 70%); }
+.lp-hero { text-align: center; padding: 64px 20px 36px; max-width: 1080px; margin: 0 auto; background: radial-gradient(720px 300px at 50% 0%, rgba(245,179,1,.08), transparent 70%); }
 .lp-badge { display: inline-flex; align-items: center; gap: 8px; background: #16181A; border: 1px solid #26292B; border-radius: 999px; padding: 6px 14px 6px 6px; color: #F5F5F0; font-size: 14px; font-weight: 600; }
 .lp-badge-new { background: #F5B301; color: #0A0A0A; border-radius: 999px; padding: 2px 10px; font-size: 12px; font-weight: 800; }
 .lp-badge-dark { display: inline-block; background: #16181A; color: #F5B301; border: 1px solid #26292B; border-radius: 999px; padding: 5px 14px; font-size: 13px; font-weight: 800; letter-spacing: .04em; }
@@ -375,7 +375,7 @@ code.k { background: var(--bg); border: 1px solid var(--border); border-radius: 
   .lp-grid4 { grid-template-columns: 1fr 1fr 1fr 1fr; }
 }
 .lp-card { background: #16181A; border: 1px solid #26292B; border-radius: 16px; padding: 20px; box-shadow: 0 10px 28px rgba(0,0,0,.22); }
-.lp-icon { display: inline-flex; align-items: center; justify-content: center; width: 44px; height: 44px; border-radius: 12px; background: #F5B301; color: #0A0A0A; margin-bottom: 12px; box-shadow: 0 6px 16px rgba(184,241,53,.25); }
+.lp-icon { display: inline-flex; align-items: center; justify-content: center; width: 44px; height: 44px; border-radius: 12px; background: #F5B301; color: #0A0A0A; margin-bottom: 12px; box-shadow: 0 6px 16px rgba(245,179,1,.25); }
 .lp-icon svg { width: 22px; height: 22px; }
 .lp-card h3 { margin: 0 0 8px; font-size: 20px; }
 .lp-card p { margin: 0 0 10px; }
@@ -388,7 +388,7 @@ code.k { background: var(--bg); border: 1px solid var(--border); border-radius: 
 /* rótulo de seção: mono espaçado verde-limão, caixa alta (estilo DevLeads) */
 .lp-kicker { color: #F5B301; font-weight: 700; font-size: 13px; margin: 0 0 6px; font-family: ui-monospace, "SF Mono", Menlo, monospace; letter-spacing: .18em; text-transform: uppercase; }
 .lp-kicker-dark { color: #15803d; font-weight: 700; font-size: 14px; margin: 0 0 6px; }
-.lp-pill { display: inline-block; background: rgba(184,241,53,.12); color: #F5B301; border: 1px solid rgba(184,241,53,.35); border-radius: 999px; padding: 4px 12px; font-size: 14px; font-weight: 700; }
+.lp-pill { display: inline-block; background: rgba(245,179,1,.12); color: #F5B301; border: 1px solid rgba(245,179,1,.35); border-radius: 999px; padding: 4px 12px; font-size: 14px; font-weight: 700; }
 .lp-pill-dark { display: inline-block; background: #0a1f33; color: #bbf7d0; border-radius: 999px; padding: 4px 12px; font-size: 14px; font-weight: 700; }
 .lp-pills { display: flex; gap: 10px; flex-wrap: wrap; margin: 0 0 20px; }
 .lp-step {
@@ -435,19 +435,19 @@ code.k { background: var(--bg); border: 1px solid var(--border); border-radius: 
 .lp-send-ok { display: flex; gap: 12px; align-items: center; background: #0D0D0D; border: 1px solid #26292B; border-radius: 12px; padding: 14px; margin: 12px 0 16px; }
 .lp-send-ok b { display: block; }
 .lp-send-ok span { display: block; color: #9CA3A3; font-size: 14px; }
-.lp-check-circle { width: 44px; height: 44px; flex: 0 0 44px; border-radius: 50%; background: rgba(184,241,53,.12); border: 3px solid #F5B301; color: #F5B301; display: flex; align-items: center; justify-content: center; font-size: 22px; font-weight: 900; }
+.lp-check-circle { width: 44px; height: 44px; flex: 0 0 44px; border-radius: 50%; background: rgba(245,179,1,.12); border: 3px solid #F5B301; color: #F5B301; display: flex; align-items: center; justify-content: center; font-size: 22px; font-weight: 900; }
 .lp-demo-next { display: flex; align-items: center; gap: 8px; color: #F5F5F0; margin: 14px 0 0; font-size: 15px; }
 .lp-demo-next svg { width: 18px; height: 18px; flex: 0 0 18px; color: #F5B301; }
 .lp-conv-row { background: #0D0D0D; border: 1px solid #26292B; border-radius: 12px; padding: 12px 14px; margin-top: 10px; }
 .lp-conv-row b { display: block; }
 .lp-conv-row span { display: block; color: #9CA3A3; font-size: 14px; }
 .lp-conv-row .lp-reply { color: #F5B301; }
-.lp-conv-hot { border-color: #F5B301; border-width: 2px; background: rgba(184,241,53,.07); }
+.lp-conv-hot { border-color: #F5B301; border-width: 2px; background: rgba(245,179,1,.07); }
 .lp-tag-red { background: #fff1f2; color: #e11d48; }
 .lp-demo-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; border-top: 1px solid #26292B; padding: 12px 0 0; margin-top: 12px; }
 .lp-demo-row b { display: block; }
 .lp-demo-row .lp-lead { font-size: 14px; }
-.lp-tag { background: rgba(184,241,53,.12); color: #F5B301; border: 1px solid rgba(184,241,53,.35); border-radius: 999px; padding: 3px 10px; font-size: 13px; font-weight: 700; white-space: nowrap; }
+.lp-tag { background: rgba(245,179,1,.12); color: #F5B301; border: 1px solid rgba(245,179,1,.35); border-radius: 999px; padding: 3px 10px; font-size: 13px; font-weight: 700; white-space: nowrap; }
 .lp-tag-neutral { background: #26292B; color: #9CA3A3; }
 .lp-note { color: #9CA3A3; font-size: 13px; margin: 14px 0 0; }
 .lp-check { list-style: none; padding: 0; margin: 0; }
@@ -612,3 +612,45 @@ code.k { background: var(--bg); border: 1px solid var(--border); border-radius: 
 .lead-card .btn-navy { background: #26292B; color: #F5F5F0; }
 .lead-card .btn-danger { border-color: #3a3f42; }
 .lead-card a { color: #F5B301; }
+
+/* ---------------------------------------------------------------------------
+   Busca — filtros "Aprimorar busca", tela de progresso e filtros de Meus
+   leads, no visual escuro com dourado #F5B301 (fundo preto + dourado).
+   Escopado em .sr-* / #search-adv / .sr-progress / .sr-leads-filter: não
+   mexe em nenhuma regra existente. Dourado só sobre fundo escuro (sobre
+   fundo claro o contraste seria ruim) — por isso o painel "Aprimorar
+   busca" é uma caixa escura dentro do cartão claro do formulário.
+   --------------------------------------------------------------------------- */
+.sr-adv-toggle { display: inline-flex; align-items: center; gap: 6px; background: none; border: 0; padding: 0; margin: 14px 0 0; color: var(--accent); font-weight: 700; font-size: 15px; cursor: pointer; }
+#search-adv { background: #16181A; border: 1px solid #26292B; border-radius: 16px; padding: 14px; margin-top: 12px; }
+.sr-adv-label { color: #F5B301; font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 12px; letter-spacing: 2px; text-transform: uppercase; margin: 14px 0 8px; font-weight: 700; }
+.sr-adv-label:first-child { margin-top: 0; }
+.sr-adv-hint { color: #9CA3A3; font-size: 13px; margin: 6px 0 0; }
+.sr-seg-ctl { display: inline-flex; border: 1px solid #26292B; border-radius: 12px; overflow: hidden; }
+.sr-seg-btn { border: 0; background: transparent; color: #F5F5F0; font-weight: 700; font-size: 15px; padding: 10px 22px; cursor: pointer; }
+.sr-seg-btn.on { background: #F5B301; color: #0A0A0A; }
+.sr-seg-btn + .sr-seg-btn { border-left: 1px solid #26292B; }
+#search-adv .chips { margin-top: 2px; }
+#search-adv .chip-btn { background: transparent; color: #F5F5F0; border-color: #26292B; }
+#search-adv .chip-btn.on { background: #F5B301; color: #0A0A0A; border-color: #F5B301; }
+.sr-kicker { color: #F5B301; font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 12px; letter-spacing: 2px; text-transform: uppercase; margin: 0 0 8px; font-weight: 700; }
+/* Tela de progresso: cartão sempre escuro, barra em dourado. */
+.sr-progress { background: #16181A; border-color: #26292B; color: #F5F5F0; }
+.sr-progress h2 { color: #F5F5F0; }
+.sr-progress .muted { color: #9CA3A3; }
+.sr-progress #search-now { color: #F5F5F0; }
+.sr-progress .search-progress-line { color: #9CA3A3; }
+.sr-progress .search-progress-line b { color: #F5F5F0; }
+.sr-progress .search-seg { background: #26292B; }
+.sr-progress .search-seg.on { background: #F5B301; }
+.sr-progress .search-seg.now { background: rgba(245,179,1,.45); }
+.sr-progress .search-box { background: #0A0A0A; border: 1px solid #26292B; }
+.sr-progress .search-box-label { color: #9CA3A3; }
+.sr-progress .search-box-value { color: #F5F5F0; }
+.sr-progress .search-box-detail { color: #9CA3A3; }
+.sr-progress .btn-ghost { color: #F5F5F0; border-color: #26292B; }
+/* Filtros de Meus leads: cartão escuro com dourado, mesmo visual. */
+.sr-leads-filter { background: #16181A; border-color: #26292B; color: #F5F5F0; }
+.sr-leads-filter label { color: #F5F5F0; }
+.sr-leads-filter input[type="text"], .sr-leads-filter select { background: #0A0A0A; color: #F5F5F0; border-color: #26292B; }
+.sr-leads-filter .check-row { color: #F5F5F0; }
