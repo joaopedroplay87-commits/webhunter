@@ -9,7 +9,7 @@ import { createHash, createHmac, randomBytes, scryptSync, timingSafeEqual } from
 import { readFileSync, existsSync, statSync } from "node:fs";
 import { dirname, join, extname, normalize } from "node:path";
 import { fileURLToPath } from "node:url";
-import { all, get, run, ensureDb, usingPostgres, cleanupFakeAccounts } from "./db.mjs";
+import { all, get, run, ensureDb, usingPostgres, usingTurso, cleanupFakeAccounts } from "./db.mjs";
 import { SITE_PROMPTS } from "./prompts-data.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -272,12 +272,6 @@ function phoneKindOf(phone) {
   return null;
 }
 
-// Telefone que vale para o lead: o número corrigido pelo usuário, se houver,
-// senão o do catálogo.
-function effectivePhone(c, lead) {
-  return lead?.phone_override ?? c.phone;
-}
-
 // Normalização de segmento: caixa, acento e espaço não mudam o segmento
 // ("Auto peças" e "Autopeças" são o mesmo; "Móveis Planejados" e "Móveis
 // planejados" também). Serve para juntar a lista de segmentos e para
@@ -290,68 +284,9 @@ function normalizeSegmentKey(name) {
     .replace(/[^a-z0-9]/g, "");
 }
 
-// Grafia canônica de cada segmento: a mais frequente no catálogo visível
-// (empate: primeira em ordem alfabética). Sem isso, a lista de segmentos
-// mostra o mesmo segmento duas vezes com grafias diferentes.
-function segmentCanonicalMap(companies) {
-  const byKey = new Map();
-  for (const c of companies) {
-    const name = String(c.segment ?? "").trim();
-    if (!name) continue;
-    const key = normalizeSegmentKey(name);
-    if (!key) continue;
-    let entry = byKey.get(key);
-    if (!entry) { entry = new Map(); byKey.set(key, entry); }
-    entry.set(name, (entry.get(name) ?? 0) + 1);
-  }
-  const map = new Map();
-  for (const [key, variants] of byKey) {
-    const best = [...variants.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))[0][0];
-    map.set(key, best);
-  }
-  return map;
-}
-
 function canonicalSegment(name, segMap) {
   if (!segMap) return name;
   return segMap.get(normalizeSegmentKey(name)) ?? name;
-}
-
-// Quantos leads com WhatsApp o usuário já revelou: só conta lead descoberto
-// cujo telefone efetivo é celular. Fixo não é lead com WhatsApp e não pode
-// consumir a cota do teste grátis (antes, qualquer lead descoberto contava,
-// e o usuário gastava os 10 leads do teste com empresas de telefone fixo).
-function discoveredMobileCount(companies, leadMap) {
-  const byId = new Map(companies.map((c) => [c.id, c]));
-  let n = 0;
-  for (const lead of leadMap.values()) {
-    if (!lead.discovered_at) continue;
-    const c = byId.get(lead.company_id);
-    if (phoneKindOf(effectivePhone(c ?? {}, lead)) === "mobile") n++;
-  }
-  return n;
-}
-
-// Quantos leads com WhatsApp o usuário revelou DENTRO do período do plano
-// pago (da liberação até hoje): é a cota mensal do plano (Pro 150, Ultra
-// 400, Mega 800, Master 1.200 por mês). Lead revelado no teste grátis ou
-// num plano anterior não conta — só o que foi descoberto depois da
-// liberação do plano atual. Renovar (liberar de novo) zera a contagem,
-// porque a liberação nova marca um novo período.
-function discoveredMobileCountSince(companies, leadMap, sinceMs) {
-  const byId = new Map(companies.map((c) => [c.id, c]));
-  let n = 0;
-  for (const lead of leadMap.values()) {
-    if (!lead.discovered_at || lead.discovered_at < sinceMs) continue;
-    const c = byId.get(lead.company_id);
-    if (phoneKindOf(effectivePhone(c ?? {}, lead)) === "mobile") n++;
-  }
-  return n;
-}
-
-function companiesUsedInPeriod(info, companies, leadMap) {
-  if (!info.active) return 0;
-  return discoveredMobileCountSince(companies, leadMap, info.periodStart ?? 0);
 }
 
 // ---------- motor de evolução: missões, créditos e leads extras ----------
@@ -430,18 +365,10 @@ async function checkMissions(user) {
   row.credits_earned_today = earnedToday;
   row.credits_earned_month = earnedMonth;
   // Missão 1: leads com celular revelados hoje (só celular conta, como na
-  // cota do teste grátis; fixo não revela WhatsApp).
+  // cota do teste grátis; fixo não revela WhatsApp). Contado no banco.
   const now = new Date();
   const startOfDay = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
-  const companies = await visibleCompanies(user.id);
-  const leadMap = await leadsByUser(user.id);
-  const byId = new Map(companies.map((c) => [c.id, c]));
-  let listaProgress = 0;
-  for (const lead of leadMap.values()) {
-    if (!lead.discovered_at || lead.discovered_at < startOfDay) continue;
-    const c = byId.get(lead.company_id);
-    if (phoneKindOf(effectivePhone(c ?? {}, lead)) === "mobile") listaProgress++;
-  }
+  const listaProgress = await countDiscoveredMobile(user.id, startOfDay);
   // Missão 2: mudanças de etapa no CRM ou leads adicionados hoje.
   const funilProgress = Number(
     (await get("SELECT COUNT(*) AS n FROM lead_activity WHERE user_id = ? AND created_at >= ?", [user.id, startOfDay]))?.n ?? 0,
@@ -494,18 +421,6 @@ function publicUser(u) {
   };
 }
 
-async function visibleCompanies(userId) {
-  return all(
-    "SELECT * FROM companies WHERE owner_user_id IS NULL OR owner_user_id = ? ORDER BY city, name",
-    [userId],
-  );
-}
-
-async function leadsByUser(userId) {
-  const rows = await all("SELECT * FROM user_leads WHERE user_id = ?", [userId]);
-  return new Map(rows.map((l) => [l.company_id, l]));
-}
-
 // Monta o objeto da empresa que vai para a tela. showPhone=false esconde
 // o número (teste grátis): o telefone vira null, mas phoneKind continua
 // dizendo se é celular (tem WhatsApp) ou fixo — a tela precisa saber disso
@@ -534,6 +449,289 @@ function mergeCompany(c, lead, segMap, showPhone = true) {
     nextContact: lead?.next_contact ? new Date(lead.next_contact).toISOString() : null,
     updatedAt: lead?.updated_at ? new Date(lead.updated_at).toISOString() : null,
   };
+}
+
+// ---------- consultas paginadas (migração Turso, 2026-12-11) ----------
+// O catálogo inteiro (~8.500 empresas, ~2,5 MB) era devolvido em TODA
+// chamada de /api/companies e varrido em JS no dashboard, na prévia e na
+// busca — foi isso que estourou a cota de transferência do Neon (5 GB).
+// Agora as rotas contam e listam no próprio banco (SQL), e /api/companies
+// devolve 50 linhas por vez. As listas dos filtros (85 segmentos, 277
+// cidades) continuam completas: vêm de agregações leves, não do catálogo.
+// Nada muda nas regras: plano, preço, bloqueio do teste, número escondido
+// e segurança continuam iguais; só o jeito de buscar no banco mudou.
+
+// Dígitos do telefone efetivo (o corrigido pelo usuário, se houver, senão
+// o do catálogo): phone_override já vem como "+55..." e phone_digits já é
+// só dígito, então basta tirar o "+" do override.
+function effectiveDigitsSql() {
+  return `(CASE WHEN ul.phone_override IS NOT NULL THEN replace(ul.phone_override, '+', '') ELSE COALESCE(c.phone_digits, '') END)`;
+}
+
+// Tipo do telefone com a MESMA regra do phoneKindOf em JS: tira o "55"
+// do começo quando há; celular é DDD + 9 dígitos começando com 9 (11 no
+// total), fixo é DDD + 8 dígitos (10 no total). digitsExpr é uma
+// expressão SQL que devolve os dígitos (sem "+").
+function phoneKindSql(digitsExpr) {
+  const local = `(CASE WHEN substr(${digitsExpr}, 1, 2) = '55' THEN substr(${digitsExpr}, 3) ELSE ${digitsExpr} END)`;
+  return `(CASE WHEN length(${local}) = 11 AND substr(${local}, 3, 1) = '9' THEN 'mobile' WHEN length(${local}) = 10 THEN 'landline' ELSE NULL END)`;
+}
+
+// Prioridade do lead com a mesma regra do leadPriority em app.js: sem
+// site +55, site fraco +40, site próprio +20; celular +35, fixo +15;
+// cadastro completo (segmento + endereço) +10. O máximo já é 100.
+function prioritySql() {
+  return `((CASE c.site_status WHEN 'sem site' THEN 55 WHEN 'site fraco' THEN 40 ELSE 20 END)
+    + (CASE ${phoneKindSql(effectiveDigitsSql())} WHEN 'mobile' THEN 35 WHEN 'landline' THEN 15 ELSE 0 END)
+    + (CASE WHEN c.segment IS NOT NULL AND trim(c.segment) <> '' AND c.address IS NOT NULL AND trim(c.address) <> '' THEN 10 ELSE 0 END))`;
+}
+
+// Grupos de segmentos a partir de uma agregação (não do catálogo
+// inteiro): nome canônico (grafia mais frequente, empate alfabético),
+// variantes por chave normalizada e total por nome canônico — o mesmo
+// resultado do segmentCanonicalMap/segmentVariantLists antigos.
+async function loadSegmentGroups(userId) {
+  const rows = await all(
+    "SELECT segment, COUNT(*) AS n FROM companies WHERE owner_user_id IS NULL OR owner_user_id = ? GROUP BY segment",
+    [userId],
+  );
+  const byKey = new Map();
+  for (const row of rows) {
+    const name = String(row.segment ?? "").trim();
+    if (!name) continue;
+    const key = normalizeSegmentKey(name);
+    if (!key) continue;
+    if (!byKey.has(key)) byKey.set(key, []);
+    byKey.get(key).push({ name, n: Number(row.n ?? 0) });
+  }
+  const canonical = new Map();
+  const variants = new Map();
+  const counts = new Map();
+  for (const [key, list] of byKey) {
+    const sorted = [...list].sort((a, b) => b.n - a.n || a.name.localeCompare(b.name));
+    canonical.set(key, sorted[0].name);
+    variants.set(key, list.map((x) => x.name));
+    counts.set(sorted[0].name, list.reduce((s, x) => s + x.n, 0));
+  }
+  return { canonical, variants, counts };
+}
+
+// Quantos leads COM WHATSAPP o usuário revelou (só celular conta, como
+// no discoveredMobileCount antigo, mas contado no banco). sinceMs
+// restringe ao período do plano pago (cota mensal).
+async function countDiscoveredMobile(userId, sinceMs = null) {
+  const params = [userId];
+  let sql = `SELECT COUNT(*) AS n FROM user_leads ul LEFT JOIN companies c ON c.id = ul.company_id
+    WHERE ul.user_id = ? AND ul.discovered_at IS NOT NULL
+    AND ${phoneKindSql(effectiveDigitsSql())} = 'mobile'`;
+  if (sinceMs != null) {
+    sql += " AND ul.discovered_at >= ?";
+    params.push(sinceMs);
+  }
+  const row = await get(sql, params);
+  return Number(row?.n ?? 0);
+}
+
+// Quantos leads o usuário revelou no total (celular e fixo), para os
+// contadores do dashboard (discoveredCount / newLeads7d).
+async function countDiscovered(userId, sinceMs = null) {
+  const params = [userId];
+  let sql = "SELECT COUNT(*) AS n FROM user_leads WHERE user_id = ? AND discovered_at IS NOT NULL";
+  if (sinceMs != null) {
+    sql += " AND discovered_at >= ?";
+    params.push(sinceMs);
+  }
+  const row = await get(sql, params);
+  return Number(row?.n ?? 0);
+}
+
+// Colunas da lista de empresas: a empresa do catálogo + o lead do usuário
+// (quando há), com os campos do lead prefixados para não colidir com os
+// da empresa.
+const COMPANY_LIST_COLS = `c.id, c.owner_user_id, c.name, c.segment, c.address, c.phone, c.phone_digits, c.website, c.site_status, c.city, c.state, c.place_id, c.phone_source, c.created_at,
+  ul.id AS lead_id, ul.user_id AS lead_user_id, ul.company_id AS lead_company_id, ul.status AS lead_status, ul.notes AS lead_notes, ul.favorite AS lead_favorite, ul.phone_override AS lead_phone_override, ul.discovered_at AS lead_discovered_at, ul.updated_at AS lead_updated_at, ul.next_contact AS lead_next_contact`;
+
+// Separa uma linha da consulta acima em empresa + lead (o lead é null
+// quando a empresa ainda não tem linha em user_leads).
+function splitCompanyRow(row) {
+  const c = {
+    id: row.id,
+    owner_user_id: row.owner_user_id,
+    name: row.name,
+    segment: row.segment,
+    address: row.address,
+    phone: row.phone,
+    website: row.website,
+    site_status: row.site_status,
+    city: row.city,
+    state: row.state,
+  };
+  const lead =
+    row.lead_id == null
+      ? null
+      : {
+          id: row.lead_id,
+          user_id: row.lead_user_id,
+          company_id: row.lead_company_id,
+          status: row.lead_status,
+          notes: row.lead_notes,
+          favorite: row.lead_favorite,
+          phone_override: row.lead_phone_override,
+          discovered_at: row.lead_discovered_at,
+          updated_at: row.lead_updated_at,
+          next_contact: row.lead_next_contact,
+        };
+  return { c, lead };
+}
+
+// Recompõe empresa + lead de uma linha da consulta acima e aplica o
+// mergeCompany de sempre (número escondido no teste, segmento canônico).
+function rowToMerged(row, segMap, showPhone) {
+  const { c, lead } = splitCompanyRow(row);
+  return mergeCompany(c, lead, segMap, showPhone);
+}
+
+// Monta a consulta de empresas visíveis (catálogo + importadas do
+// usuário) com os filtros da tela. f: { onlyDiscovered, onlyLeads,
+// onlyMine, search, city, state, segments, site, status, phone,
+// phonePresent, favorite, sort, pinPlaces }. Devolve { from, where,
+// params, orderBy, orderParams } — params na ordem em que aparecem no
+// SQL, orderParams depois (o ORDER BY vem depois do WHERE).
+function buildCompanyQuery(userId, f, segGroups) {
+  const params = [userId, userId];
+  const where = ["(c.owner_user_id IS NULL OR c.owner_user_id = ?)"];
+  const from = "FROM companies c LEFT JOIN user_leads ul ON ul.company_id = c.id AND ul.user_id = ?";
+  if (f.onlyDiscovered) where.push("ul.discovered_at IS NOT NULL");
+  if (f.onlyLeads) {
+    where.push("(ul.id IS NOT NULL OR c.owner_user_id = ?)");
+    params.push(userId);
+  }
+  if (f.onlyMine) {
+    where.push("c.owner_user_id = ?");
+    params.push(userId);
+  }
+  if (f.search) {
+    const term = `%${String(f.search).replace(/[%_\\]/g, "\\$&")}%`;
+    where.push("(LOWER(c.name) LIKE ? ESCAPE '\\' OR LOWER(c.address) LIKE ? ESCAPE '\\' OR LOWER(c.segment) LIKE ? ESCAPE '\\')");
+    params.push(term, term, term);
+  }
+  if (f.city) {
+    where.push("c.city = ?");
+    params.push(f.city);
+  }
+  if (f.state) {
+    where.push("c.state = ?");
+    params.push(f.state);
+  }
+  if (f.segments && f.segments.length > 0) {
+    // O filtro pede o nome canônico; o catálogo tem as grafias variantes,
+    // então expande para todas elas (igual ao filtro antigo, que comparava
+    // a chave normalizada).
+    const variants = [];
+    for (const s of f.segments) {
+      const list = segGroups?.variants.get(normalizeSegmentKey(s));
+      if (list) variants.push(...list);
+      else variants.push(s);
+    }
+    where.push(`c.segment IN (${variants.map(() => "?").join(", ")})`);
+    params.push(...variants);
+  }
+  if (f.site) {
+    where.push("c.site_status = ?");
+    params.push(f.site);
+  }
+  if (f.status) {
+    // Sem linha de lead, o status é "nao_contatado" (igual ao mergeCompany).
+    where.push("COALESCE(ul.status, 'nao_contatado') = ?");
+    params.push(f.status);
+  }
+  if (f.phone === "mobile" || f.phone === "landline") {
+    where.push(`${phoneKindSql(effectiveDigitsSql())} = ?`);
+    params.push(f.phone);
+  } else if (f.phone === "none") {
+    where.push(`${phoneKindSql(effectiveDigitsSql())} IS NULL`);
+  }
+  if (f.phonePresent) {
+    where.push("COALESCE(ul.phone_override, c.phone) IS NOT NULL AND COALESCE(ul.phone_override, c.phone) <> ''");
+  }
+  if (f.favorite) where.push("ul.favorite = 1");
+  // Ordenação: a cidade da última busca fica em primeiro, qualquer que
+  // seja a ordenação escolhida (pedido do João); a ordenação vale dentro
+  // disso. Sem sort, vale a ordem antiga do catálogo (cidade, nome).
+  let orderBy = "c.city, c.name";
+  const orderParams = [];
+  let pin = "";
+  if (f.pinPlaces && f.pinPlaces.length > 0) {
+    const ors = [];
+    for (const p of f.pinPlaces) {
+      const [city, state] = String(p).split("|");
+      ors.push("(c.city = ? AND c.state = ?)");
+      orderParams.push(city, state ?? "");
+    }
+    pin = `CASE WHEN ${ors.join(" OR ")} THEN 0 ELSE 1 END, `;
+  }
+  if (f.sort === "recentes") orderBy = "ul.discovered_at DESC, c.name COLLATE NOCASE";
+  else if (f.sort === "prioridade") orderBy = `${prioritySql()} DESC, ul.discovered_at DESC, c.name COLLATE NOCASE`;
+  else if (f.sort === "nome") orderBy = "c.name COLLATE NOCASE";
+  else if (f.sort === "atualizados") orderBy = "COALESCE(ul.updated_at, ul.discovered_at) DESC, c.name COLLATE NOCASE";
+  return { from, where, params, orderBy: pin + orderBy, orderParams };
+}
+
+// Lista paginada de empresas visíveis: devolve { companies, total, page,
+// limit, pages } — total é a quantidade COM os filtros, para a tela
+// mostrar "X empresa(s)" e saber se há mais páginas.
+async function listCompanies(userId, f, segMap, showPhone, segGroups = null) {
+  if (f.segments && f.segments.length > 0 && !segGroups) segGroups = await loadSegmentGroups(userId);
+  const q = buildCompanyQuery(userId, f, segGroups);
+  const whereSql = q.where.join(" AND ");
+  const page = Math.max(1, Number(f.page ?? 1) || 1);
+  const limit = Math.min(500, Math.max(1, Number(f.limit ?? 50) || 50));
+  const offset = (page - 1) * limit;
+  const totalRow = await get(`SELECT COUNT(*) AS n ${q.from} WHERE ${whereSql}`, q.params);
+  const total = Number(totalRow?.n ?? 0);
+  const rows = await all(
+    `SELECT ${COMPANY_LIST_COLS} ${q.from} WHERE ${whereSql} ORDER BY ${q.orderBy} LIMIT ? OFFSET ?`,
+    [...q.params, ...q.orderParams, limit, offset],
+  );
+  return {
+    companies: rows.map((r) => rowToMerged(r, segMap, showPhone)),
+    total,
+    page,
+    limit,
+    pages: Math.max(1, Math.ceil(total / limit)),
+  };
+}
+
+// Filtros da busca/prévia (cidade, estado, segmentos, situação do site):
+// devolve os trechos de WHERE + parâmetros. O filtro de telefone (celular
+// ou fixo) fica fora, porque prévia e busca usam ele de jeitos diferentes.
+function searchFilterClauses(f, segGroups) {
+  const where = [];
+  const params = [];
+  if (f.city) {
+    where.push("c.city = ?");
+    params.push(f.city);
+  }
+  if (f.state) {
+    where.push("c.state = ?");
+    params.push(f.state);
+  }
+  if (f.segments && f.segments.length > 0) {
+    const variants = [];
+    for (const s of f.segments) {
+      const list = segGroups?.variants.get(normalizeSegmentKey(s));
+      if (list) variants.push(...list);
+      else variants.push(s);
+    }
+    where.push(`c.segment IN (${variants.map(() => "?").join(", ")})`);
+    params.push(...variants);
+  }
+  // "Aprimorar busca": onlyNoSite vence withSite quando os dois vêm
+  // marcados; sem withSite, só sem site ou site fraco (igual ao siteOk
+  // antigo).
+  if (f.onlyNoSite) where.push("c.site_status = 'sem site'");
+  else if (!f.withSite) where.push("c.site_status IN ('sem site', 'site fraco')");
+  return { where, params };
 }
 
 function mergePayment(p, u) {
@@ -1269,29 +1467,42 @@ route("GET", "/api/config", async (req, res) => {
 
 route("GET", "/api/dashboard", async (req, res) => {
   const { user } = await requireUser(req);
-  const companies = await visibleCompanies(user.id);
-  const leadMap = await leadsByUser(user.id);
-  const segMap = segmentCanonicalMap(companies);
-  const merged = companies.map((c) => mergeCompany(c, leadMap.get(c.id), segMap));
-  const segCounts = new Map();
-  const cityMap = new Map();
-  for (const c of merged) {
-    segCounts.set(c.segment, (segCounts.get(c.segment) ?? 0) + 1);
-    const key = `${c.city}|${c.state}`;
-    // Sem contagem por cidade: a tela Buscar usa a lista só para escolher
-    // onde procurar, e a quantidade de empresas de cada cidade não aparece
-    // antes da busca (pedido do João).
-    if (!cityMap.has(key)) cityMap.set(key, { name: c.city, state: c.state });
-  }
+  // Tudo contado no banco (SQL): o dashboard antigo varria o catálogo
+  // inteiro em JS (~8.500 linhas por chamada) e foi o maior culpado pelo
+  // estouro da cota de transferência. Os valores são os mesmos de antes.
+  const segGroups = await loadSegmentGroups(user.id);
+  const visibleWhere = "(c.owner_user_id IS NULL OR c.owner_user_id = ?)";
+  const totalRow = await get(`SELECT COUNT(*) AS n FROM companies c WHERE ${visibleWhere}`, [user.id]);
+  const realRow = await get("SELECT COUNT(*) AS n FROM companies c WHERE c.owner_user_id IS NULL", []);
+  const noSiteRow = await get(`SELECT COUNT(*) AS n FROM companies c WHERE ${visibleWhere} AND c.site_status = 'sem site'`, [user.id]);
+  const weakSiteRow = await get(`SELECT COUNT(*) AS n FROM companies c WHERE ${visibleWhere} AND c.site_status = 'site fraco'`, [user.id]);
+  // withPhone: telefone efetivo (corrigido pelo usuário ou do catálogo)
+  // não vazio. O dashboard conta com o número real mesmo no teste grátis
+  // — a resposta só traz a contagem, nunca o número.
+  const withPhoneRow = await get(
+    `SELECT COUNT(*) AS n FROM companies c LEFT JOIN user_leads ul ON ul.company_id = c.id AND ul.user_id = ? WHERE ${visibleWhere} AND COALESCE(ul.phone_override, c.phone) IS NOT NULL AND COALESCE(ul.phone_override, c.phone) <> ''`,
+    [user.id, user.id],
+  );
+  // Contagem por status: sem linha de lead, o status é "nao_contatado"
+  // (igual ao mergeCompany). "contacted" inclui "respondeu", como antes.
+  const statusRows = await all(
+    `SELECT COALESCE(ul.status, 'nao_contatado') AS status, COUNT(*) AS n FROM companies c LEFT JOIN user_leads ul ON ul.company_id = c.id AND ul.user_id = ? WHERE ${visibleWhere} GROUP BY COALESCE(ul.status, 'nao_contatado')`,
+    [user.id, user.id],
+  );
+  const statusCount = new Map(statusRows.map((r) => [r.status, Number(r.n ?? 0)]));
+  const cityRows = await all(
+    `SELECT DISTINCT city, state FROM companies c WHERE ${visibleWhere} ORDER BY state COLLATE NOCASE, city COLLATE NOCASE`,
+    [user.id],
+  );
   const sends = await all("SELECT created_at FROM send_log WHERE user_id = ?", [user.id]);
   const today = new Date();
   const sentToday = sends.filter((s) => isSameLocalDay(s.created_at, today)).length;
-  const leads = [...leadMap.values()];
-  const discoveredLeads = leads.filter((l) => l.discovered_at);
   const weekAgo = Date.now() - 7 * 24 * 60 * 60 * 1000;
   const info = planInfoOf(user);
   const isTrial = !info.active;
-  const trialLeadsUsed = discoveredMobileCount(companies, leadMap);
+  const trialLeadsUsed = await countDiscoveredMobile(user.id);
+  const discoveredCount = await countDiscovered(user.id);
+  const newLeads7d = await countDiscovered(user.id, weekAgo);
   const userTemplates = await all("SELECT title, body FROM templates WHERE user_id = ?", [user.id]);
   // Abordagem pronta: o usuário personalizou um modelo de mensagem (criou
   // um novo ou editou um padrão) ou já enviou alguma mensagem — nos dois
@@ -1303,18 +1514,18 @@ route("GET", "/api/dashboard", async (req, res) => {
   // Cota mensal do plano pago: empresas com WhatsApp reveladas no período
   // (da liberação até hoje). No teste grátis a cota continua sendo os
   // 10 leads revelados no total.
-  const companiesUsed = info.active ? companiesUsedInPeriod(info, companies, leadMap) : 0;
+  const companiesUsed = info.active ? await countDiscoveredMobile(user.id, info.periodStart ?? 0) : 0;
   const companiesLimit = info.companiesPerPeriod;
   sendJson(res, 200, {
-    total: merged.length,
-    realCount: merged.filter((c) => c.isReal).length,
-    withPhone: merged.filter((c) => c.phone).length,
-    noSite: merged.filter((c) => c.siteStatus === "sem site").length,
-    weakSite: merged.filter((c) => c.siteStatus === "site fraco").length,
-    notContacted: merged.filter((c) => c.status === "nao_contatado").length,
-    contacted: merged.filter((c) => c.status === "contatado" || c.status === "respondeu").length,
-    interested: merged.filter((c) => c.status === "interessado").length,
-    closed: merged.filter((c) => c.status === "fechado").length,
+    total: Number(totalRow?.n ?? 0),
+    realCount: Number(realRow?.n ?? 0),
+    withPhone: Number(withPhoneRow?.n ?? 0),
+    noSite: Number(noSiteRow?.n ?? 0),
+    weakSite: Number(weakSiteRow?.n ?? 0),
+    notContacted: statusCount.get("nao_contatado") ?? 0,
+    contacted: (statusCount.get("contatado") ?? 0) + (statusCount.get("respondeu") ?? 0),
+    interested: statusCount.get("interessado") ?? 0,
+    closed: statusCount.get("fechado") ?? 0,
     sentToday,
     sentTotal: sends.length,
     plan: info.active ? "active" : "trial",
@@ -1331,8 +1542,8 @@ route("GET", "/api/dashboard", async (req, res) => {
     companiesLimit,
     sendsRemainingToday: info.active ? Math.max(0, info.sendsPerDay - sentToday) : -1,
     sendLimitPerDay: info.sendsPerDay,
-    discoveredCount: discoveredLeads.length,
-    newLeads7d: discoveredLeads.filter((l) => l.discovered_at >= weekAgo).length,
+    discoveredCount,
+    newLeads7d,
     leadsRemaining: isTrial ? Math.max(0, TRIAL_LEADS - trialLeadsUsed) : Math.max(0, companiesLimit - companiesUsed),
     // Contadores de uso do Início (números reais): no teste grátis o teto
     // é de leads com WhatsApp (10); no plano pago o teto é de empresas
@@ -1342,9 +1553,9 @@ route("GET", "/api/dashboard", async (req, res) => {
     approachReady,
     // O teste grátis tem 0 mensagens: o campo fica só por compatibilidade.
     messagesRemaining: isTrial ? 0 : -1,
-    responded: merged.filter((c) => c.status === "respondeu" || c.status === "interessado" || c.status === "fechado").length,
-    segments: [...segCounts.entries()].map(([name, count]) => ({ name, count })).sort((a, b) => b.count - a.count),
-    cities: [...cityMap.values()].sort((a, b) => a.state.localeCompare(b.state) || a.name.localeCompare(b.name)),
+    responded: (statusCount.get("respondeu") ?? 0) + (statusCount.get("interessado") ?? 0) + (statusCount.get("fechado") ?? 0),
+    segments: [...segGroups.counts.entries()].map(([name, count]) => ({ name, count })).sort((a, b) => b.count - a.count),
+    cities: cityRows.map((r) => ({ name: r.city, state: r.state })),
     // Motor de Evolução: leads extras já ganhos e ainda não usados. A tela
     // do Início mostra "+X leads extras" junto ao saldo quando há algum.
     extraLeads: (await getEvolution(user.id)).extra_leads ?? 0,
@@ -1503,16 +1714,10 @@ route("POST", "/api/search-preview", async (req, res, body) => {
   const withSite = body.withSite === true;
   const onlyNoSite = body.onlyNoSite === true;
   const noWhatsApp = body.noWhatsApp === true;
-  const siteOk = (c) =>
-    onlyNoSite ? c.site_status === "sem site"
-    : withSite ? true
-    : (c.site_status === "sem site" || c.site_status === "site fraco");
   const info = planInfoOf(user);
   const isTrial = !info.active;
   const isAdmin = user.is_admin === 1;
-  const companies = await visibleCompanies(user.id);
-  const leadMap = await leadsByUser(user.id);
-  const discoveredCount = discoveredMobileCount(companies, leadMap);
+  const discoveredCount = await countDiscoveredMobile(user.id);
   // Motor de Evolução: os leads extras SOMAM à cota (não furam as outras
   // regras) e a prévia não consome nada. O administrador não tem teto.
   const extraLeads = isAdmin ? 0 : ((await getEvolution(user.id)).extra_leads ?? 0);
@@ -1522,34 +1727,40 @@ route("POST", "/api/search-preview", async (req, res, body) => {
   // período. Sem saldo (nem extras), a prévia já barra antes da animação
   // da busca.
   if (info.active && !isAdmin) {
-    const companiesUsed = companiesUsedInPeriod(info, companies, leadMap);
+    const companiesUsed = await countDiscoveredMobile(user.id, info.periodStart ?? 0);
     const remaining = Math.max(0, info.companiesPerPeriod - companiesUsed);
     if (remaining + extraLeads <= 0) throw httpError(400, planLimitMessage(info));
     allowed = Math.min(allowed, remaining + extraLeads);
   }
-  const segKeys = new Set(segments.map(normalizeSegmentKey));
-  // Padrão, lead é empresa SEM site ou com site fraco, com celular: empresa
-  // com site próprio não é lead (o produto é achar quem não tem site ou tem
-  // site muito ruim) e telefone fixo não é lead com WhatsApp. Os filtros
-  // "Aprimorar busca" afrouxam isso por escolha do usuário: withSite inclui
-  // site próprio e noWhatsApp procura só empresas sem celular (para ligar).
-  const isMobile = (c) => phoneKindOf(effectivePhone(c, leadMap.get(c.id))) === "mobile";
-  // "Sem WhatsApp" procura só empresas com telefone fixo (para ligar):
-  // empresa sem telefone nenhum não serve nem para ligar.
-  const isLandline = (c) => phoneKindOf(effectivePhone(c, leadMap.get(c.id))) === "landline";
-  const matching = companies
-    .filter((c) => !city || c.city === city)
-    .filter((c) => !state || c.state === state)
-    .filter((c) => segments.length === 0 || segKeys.has(normalizeSegmentKey(c.segment)))
-    .filter(siteOk);
-  const alreadySaved = matching.filter((c) => leadMap.get(c.id)?.discovered_at).length;
-  const newMobile = matching.filter((c) => !leadMap.get(c.id)?.discovered_at && isMobile(c)).length;
-  const newNonMobile = matching.filter((c) => !leadMap.get(c.id)?.discovered_at && !isMobile(c)).length;
-  // "Sem WhatsApp": o alvo são as empresas de fixo — elas não entram em
-  // "ignoradas", são o que a busca procura.
-  const wouldFind = Math.min(noWhatsApp ? matching.filter((c) => !leadMap.get(c.id)?.discovered_at && isLandline(c)).length : newMobile, allowed);
+  // Contagens no banco (mesmas regras da prévia antiga): empresas que
+  // casam com os filtros, quantas já foram salvas, quantas novas têm
+  // celular e quantas novas não têm. "Sem WhatsApp" procura só empresas
+  // com telefone fixo (para ligar): empresa sem telefone nenhum não serve
+  // nem para ligar, e as de fixo não entram em "ignoradas".
+  const segGroups = segments.length > 0 ? await loadSegmentGroups(user.id) : null;
+  const filters = searchFilterClauses({ city, state, segments, withSite, onlyNoSite }, segGroups);
+  const from = "FROM companies c LEFT JOIN user_leads ul ON ul.company_id = c.id AND ul.user_id = ?";
+  const baseWhere = "(c.owner_user_id IS NULL OR c.owner_user_id = ?)";
+  const baseParams = [user.id, user.id];
+  const filterSql = filters.where.length > 0 ? ` AND ${filters.where.join(" AND ")}` : "";
+  const kindSql = phoneKindSql(effectiveDigitsSql());
+  const countWhere = async (extra) => {
+    const row = await get(
+      `SELECT COUNT(*) AS n ${from} WHERE ${baseWhere}${filterSql}${extra}`,
+      [...baseParams, ...filters.params],
+    );
+    return Number(row?.n ?? 0);
+  };
+  const matching = await countWhere("");
+  const alreadySaved = await countWhere(" AND ul.discovered_at IS NOT NULL");
+  const newMobile = await countWhere(` AND ul.discovered_at IS NULL AND ${kindSql} = 'mobile'`);
+  const newNonMobile = await countWhere(` AND ul.discovered_at IS NULL AND COALESCE(${kindSql}, 'none') <> 'mobile'`);
+  const landlineNew = noWhatsApp
+    ? await countWhere(` AND ul.discovered_at IS NULL AND ${kindSql} = 'landline'`)
+    : 0;
+  const wouldFind = Math.min(noWhatsApp ? landlineNew : newMobile, allowed);
   sendJson(res, 200, {
-    matching: matching.length,
+    matching,
     wouldFind,
     alreadySaved,
     noMobileNew: noWhatsApp ? 0 : newNonMobile,
@@ -1566,16 +1777,10 @@ route("POST", "/api/search", async (req, res, body) => {
   const withSite = body.withSite === true;
   const onlyNoSite = body.onlyNoSite === true;
   const noWhatsApp = body.noWhatsApp === true;
-  const siteOk = (c) =>
-    onlyNoSite ? c.site_status === "sem site"
-    : withSite ? true
-    : (c.site_status === "sem site" || c.site_status === "site fraco");
   const info = planInfoOf(user);
   const isTrial = !info.active;
   const isAdmin = user.is_admin === 1;
-  const companies = await visibleCompanies(user.id);
-  const leadMap = await leadsByUser(user.id);
-  const discoveredCount = discoveredMobileCount(companies, leadMap);
+  const discoveredCount = await countDiscoveredMobile(user.id);
   // Motor de Evolução: os leads extras SOMAM à cota (teste grátis ou
   // plano pago). O administrador não tem teto e não usa extras.
   const evo = isAdmin ? null : await getEvolution(user.id);
@@ -1592,39 +1797,44 @@ route("POST", "/api/search", async (req, res, body) => {
   // período. Bateu o teto (e sem extras), a busca é bloqueada no servidor.
   let companiesRemaining = -1;
   if (info.active && !isAdmin) {
-    const companiesUsed = companiesUsedInPeriod(info, companies, leadMap);
+    const companiesUsed = await countDiscoveredMobile(user.id, info.periodStart ?? 0);
     companiesRemaining = Math.max(0, info.companiesPerPeriod - companiesUsed);
     remainingCap = companiesRemaining;
     if (companiesRemaining + extraLeads <= 0) throw httpError(400, planLimitMessage(info));
     allowed = Math.min(allowed, companiesRemaining + extraLeads);
   }
-  const segKeys = new Set(segments.map(normalizeSegmentKey));
   // Padrão, só vira lead empresa sem site ou com site fraco E com celular:
   // site próprio não entra em buscas novas e fixo não consome a cota de
   // leads com WhatsApp (a cota conta só leads com celular, como
-  // discoveredMobileCount acima). Os filtros "Aprimorar busca" afrouxam
+  // countDiscoveredMobile acima). Os filtros "Aprimorar busca" afrouxam
   // isso por escolha do usuário: withSite inclui site próprio (para vender
   // a reforma do site) e noWhatsApp procura só empresas com telefone fixo
   // — essas aparecem com "Telefone fixo — sem WhatsApp" para ligar e NÃO
   // consomem a cota do teste (só celular conta).
-  const candidates = companies
-    .filter((c) => !leadMap.get(c.id)?.discovered_at)
-    .filter((c) => !city || c.city === city)
-    .filter((c) => !state || c.state === state)
-    .filter((c) => segments.length === 0 || segKeys.has(normalizeSegmentKey(c.segment)))
-    .filter(siteOk)
-    .filter((c) => noWhatsApp
-      ? phoneKindOf(effectivePhone(c, leadMap.get(c.id))) === "landline"
-      : phoneKindOf(effectivePhone(c, leadMap.get(c.id))) === "mobile");
-  const picked = candidates.slice(0, allowed);
+  // Candidatos no banco: ainda não revelados, com os filtros da busca, na
+  // ordem antiga do catálogo (cidade, nome) e limitados à cota — a busca
+  // nunca mais varre o catálogo inteiro.
+  const segGroups = await loadSegmentGroups(user.id);
+  const filters = searchFilterClauses({ city, state, segments, withSite, onlyNoSite }, segGroups);
+  const kindSql = phoneKindSql(effectiveDigitsSql());
+  const candWhere = [
+    "(c.owner_user_id IS NULL OR c.owner_user_id = ?)",
+    "ul.discovered_at IS NULL",
+    noWhatsApp ? `${kindSql} = 'landline'` : `${kindSql} = 'mobile'`,
+    ...filters.where,
+  ].join(" AND ");
+  const candRows = await all(
+    `SELECT ${COMPANY_LIST_COLS} FROM companies c LEFT JOIN user_leads ul ON ul.company_id = c.id AND ul.user_id = ? WHERE ${candWhere} ORDER BY c.city, c.name LIMIT ?`,
+    [user.id, user.id, ...filters.params, allowed],
+  );
+  const segMap = segGroups.canonical;
   const now = Date.now();
   const found = [];
-  const segMap = segmentCanonicalMap(companies);
   // No teste grátis o número não vai na resposta: a busca devolve só a
   // empresa (nome, segmento, cidade e que tem WhatsApp).
   const showPhone = canSeePhone(user);
-  for (const c of picked) {
-    const existing = leadMap.get(c.id);
+  for (const row of candRows) {
+    const { c, lead: existing } = splitCompanyRow(row);
     if (existing) {
       await run("UPDATE user_leads SET discovered_at = ?, updated_at = ? WHERE id = ?", [now, now, existing.id]);
       found.push(mergeCompany(c, { ...existing, discovered_at: now }, segMap, showPhone));
@@ -1634,8 +1844,8 @@ route("POST", "/api/search", async (req, res, body) => {
         [user.id, c.id, now, now],
         { returningId: true },
       );
-      const row = await get("SELECT * FROM user_leads WHERE id = ?", [Number(insertInfo.lastInsertRowid)]);
-      found.push(mergeCompany(c, row, segMap, showPhone));
+      const leadRow = await get("SELECT * FROM user_leads WHERE id = ?", [Number(insertInfo.lastInsertRowid)]);
+      found.push(mergeCompany(c, leadRow, segMap, showPhone));
     }
   }
   // A busca fica registrada no histórico (não conta mais no limite: o
@@ -1675,33 +1885,36 @@ route("POST", "/api/search", async (req, res, body) => {
 
 route("GET", "/api/companies", async (req, res, _body, query) => {
   const { user } = await requireUser(req);
-  const companies = await visibleCompanies(user.id);
-  const leadMap = await leadsByUser(user.id);
-  const segMap = segmentCanonicalMap(companies);
+  // Lista paginada (50 por vez, padrão): o catálogo inteiro nunca mais
+  // viaja na resposta — cada chamada devolve no máximo 50 linhas. Os
+  // filtros e a ordenação acontecem no banco; a tela passa os mesmos
+  // filtros que aplicava em JS. Escopo:
+  //  - padrão: todas as empresas visíveis (catálogo + importadas);
+  //  - onlyDiscovered=1: só leads já revelados (Meus leads, Início,
+  //    modal de venda, Conversas);
+  //  - onlyLeads=1: revelados OU importados (CRM).
   // No teste grátis a lista de leads vem sem o número (ver mergeCompany):
   // esconder só na tela não basta, o número vazaria na resposta da API.
-  let merged = companies.map((c) => mergeCompany(c, leadMap.get(c.id), segMap, canSeePhone(user)));
-  const q = (query.get("query") ?? "").trim().toLowerCase();
-  if (q) {
-    merged = merged.filter(
-      (c) => c.name.toLowerCase().includes(q) || c.address.toLowerCase().includes(q) || c.segment.toLowerCase().includes(q),
-    );
-  }
-  const city = query.get("city") ?? "";
-  const state = query.get("state") ?? "";
-  const segment = query.get("segment") ?? "";
-  const siteStatus = query.get("siteStatus") ?? "";
-  const status = query.get("status") ?? "";
-  if (city) merged = merged.filter((c) => c.city === city);
-  if (state) merged = merged.filter((c) => c.state === state);
-  if (segment) merged = merged.filter((c) => normalizeSegmentKey(c.segment) === normalizeSegmentKey(segment));
-  if (siteStatus) merged = merged.filter((c) => c.siteStatus === siteStatus);
-  if (status) merged = merged.filter((c) => c.status === status);
-  if (query.get("onlyWithPhone") === "1") merged = merged.filter((c) => c.phone);
-  if (query.get("onlyFavorites") === "1") merged = merged.filter((c) => c.favorite);
-  if (query.get("onlyMine") === "1") merged = merged.filter((c) => !c.isReal);
+  const segGroups = await loadSegmentGroups(user.id);
+  const f = {
+    onlyDiscovered: query.get("onlyDiscovered") === "1",
+    onlyLeads: query.get("onlyLeads") === "1",
+    onlyMine: query.get("onlyMine") === "1",
+    search: (query.get("query") ?? "").trim(),
+    city: query.get("city") ?? "",
+    state: query.get("state") ?? "",
+    segments: query.get("segment") ? [query.get("segment")] : [],
+    site: query.get("siteStatus") ?? "",
+    status: query.get("status") ?? "",
+    phonePresent: query.get("onlyWithPhone") === "1",
+    favorite: query.get("onlyFavorites") === "1",
+    sort: query.get("sort") ?? "",
+    page: query.get("page") ?? "1",
+    limit: query.get("limit") ?? "50",
+  };
   // Lugares ("Cidade|UF") da busca mais recente da conta que encontrou
-  // leads, para a tela de leads deixar essa cidade em primeiro.
+  // leads, para a tela de leads deixar essa cidade em primeiro. O pin só
+  // vale quando a tela pede (pin=1): o CRM ordena sem pinar.
   const lastRow = await get("SELECT places, updated_at FROM last_searches WHERE user_id = ?", [user.id]);
   let lastSearchPlaces = [];
   try {
@@ -1710,10 +1923,28 @@ route("GET", "/api/companies", async (req, res, _body, query) => {
   } catch {
     lastSearchPlaces = [];
   }
-  // Instante (ms) da busca mais recente: o selo "Última busca" só vale para
-  // os leads descobertos nessa busca (mesmo discovered_at), não para todos
-  // os leads da cidade — antes, todo lead da cidade ganhava o selo.
-  sendJson(res, 200, { companies: merged, lastSearchPlaces, lastSearchAt: lastRow?.updated_at ?? null });
+  if (query.get("pin") === "1" && lastSearchPlaces.length > 0) f.pinPlaces = lastSearchPlaces;
+  const showPhone = canSeePhone(user);
+  const page = await listCompanies(user.id, f, segGroups.canonical, showPhone, segGroups);
+  // Contador da última busca: quantos leads foram revelados no instante
+  // da busca mais recente (no máximo 10 por busca). O selo "Última busca"
+  // só vale para esses leads (mesmo discovered_at), não para todos os
+  // leads da cidade — antes, todo lead da cidade ganhava o selo.
+  let lastSearchCount = 0;
+  if (lastRow?.updated_at) {
+    const row = await get("SELECT COUNT(*) AS n FROM user_leads WHERE user_id = ? AND discovered_at = ?", [user.id, lastRow.updated_at]);
+    lastSearchCount = Number(row?.n ?? 0);
+  }
+  sendJson(res, 200, {
+    companies: page.companies,
+    total: page.total,
+    page: page.page,
+    limit: page.limit,
+    pages: page.pages,
+    lastSearchPlaces,
+    lastSearchAt: lastRow?.updated_at ?? null,
+    lastSearchCount,
+  });
 });
 
 route("POST", "/api/leads/:companyId", async (req, res, body, _query, params) => {
@@ -3911,5 +4142,5 @@ export async function handleRequest(req, res) {
 
 // Só para o log de abertura do servidor comum.
 export function dbModeLabel() {
-  return usingPostgres ? "Postgres (DATABASE_URL)" : "SQLite local";
+  return usingTurso ? "Turso (TURSO_DATABASE_URL)" : usingPostgres ? "Postgres (DATABASE_URL)" : "SQLite local";
 }

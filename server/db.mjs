@@ -1,19 +1,25 @@
 // Banco de dados do WebHunter (versão site de verdade).
 //
-// Dois modos, escolhidos sozinhos na primeira conexão:
+// Três modos, escolhidos sozinhos na primeira conexão:
 //
-// 1. Postgres externo (modo da Vercel e de qualquer hospedagem sem disco):
-//    basta definir a variável DATABASE_URL com o endereço do banco
-//    (ex.: o Postgres grátis do Neon). É o modo certo para a Vercel, onde
-//    não existe servidor fixo nem disco persistente: os dados (contas,
-//    leads, pagamentos) ficam no Postgres e sobrevivem a qualquer
-//    reinício. A biblioteca "pg" é carregada só neste modo.
+// 1. Turso (modo da Vercel desde a migração de 2026-12-11): basta definir
+//    TURSO_DATABASE_URL (libsql://...) e TURSO_AUTH_TOKEN. É um SQLite
+//    remoto por HTTP, com o mesmo dialeto do SQLite local — o DDL e as
+//    consultas são os mesmos, só o transporte muda. Os dados (contas,
+//    leads, pagamentos) ficam no Turso e sobrevivem a qualquer reinício.
+//    A biblioteca "@libsql/client" é carregada só neste modo.
 //
-// 2. SQLite local (sem DATABASE_URL): usa o SQLite que já vem dentro do
-//    Node (node:sqlite), sem instalar nada. O arquivo fica em DATA_DIR
-//    (padrão: pasta data do projeto; na Vercel, /tmp). Serve para testar
-//    no próprio computador e para hospedagens com disco persistente
-//    (Render, Railway, Docker/VPS).
+// 2. Postgres externo (modo antigo da Vercel): basta definir a variável
+//    DATABASE_URL com o endereço do banco (ex.: o Postgres grátis do
+//    Neon). Mantido para compatibilidade; o Turso tem prioridade quando
+//    as duas variáveis existem. A biblioteca "pg" é carregada só neste
+//    modo.
+//
+// 3. SQLite local (sem TURSO_DATABASE_URL nem DATABASE_URL): usa o
+//    SQLite que já vem dentro do Node (node:sqlite), sem instalar nada.
+//    O arquivo fica em DATA_DIR (padrão: pasta data do projeto; na
+//    Vercel, /tmp). Serve para testar no próprio computador e para
+//    hospedagens com disco persistente (Render, Railway, Docker/VPS).
 //
 // As telas e rotas usam sempre as mesmas funções assíncronas (all, get,
 // run), com "?" como marcador de parâmetro nos dois bancos; a tradução
@@ -26,7 +32,12 @@ import { fileURLToPath } from "node:url";
 const here = dirname(fileURLToPath(import.meta.url));
 
 export const DATABASE_URL = (process.env.DATABASE_URL || "").trim();
-export const usingPostgres = DATABASE_URL.length > 0;
+export const TURSO_DATABASE_URL = (process.env.TURSO_DATABASE_URL || "").trim();
+export const TURSO_AUTH_TOKEN = (process.env.TURSO_AUTH_TOKEN || "").trim();
+// Turso tem prioridade: quando as duas variáveis existem, o Neon não é
+// mais usado (a migração troca DATABASE_URL por TURSO_* na Vercel).
+export const usingTurso = TURSO_DATABASE_URL.length > 0;
+export const usingPostgres = !usingTurso && DATABASE_URL.length > 0;
 
 // ---------------------------------------------------------------------------
 // Estrutura das tabelas (uma versão por banco; as colunas são as mesmas)
@@ -682,6 +693,59 @@ CREATE INDEX IF NOT EXISTS rate_limits_scope_created ON rate_limits (scope, crea
 // Implementações
 // ---------------------------------------------------------------------------
 
+// Turso (libSQL/SQLite remoto, por HTTP): usado quando TURSO_DATABASE_URL
+// está definida (libsql://... + TURSO_AUTH_TOKEN, ou file:... para teste
+// local). O driver @libsql/client é carregado sob demanda, para o caminho
+// SQLite local continuar funcionando mesmo sem o pacote instalado. O
+// libSQL fala o dialeto do SQLite, então o DDL e as consultas são os
+// mesmos do caminho local — só o transporte muda (HTTP em vez de arquivo).
+async function makeLibsqlImpl(url, authToken) {
+  const { createClient } = await import("@libsql/client");
+  const client = createClient({ url, authToken: authToken || undefined });
+  // O DDL é uma string com várias instruções e o libSQL executa uma por
+  // vez: divide nas quebras de instrução. (O DDL não tem ';' dentro de
+  // texto, então a divisão é segura.)
+  for (const stmt of DDL_SQLITE.split(";\n")) {
+    const sql = stmt.trim();
+    if (sql) await client.execute(sql);
+  }
+  // O driver devolve BIGINT como bigint: converte para Number, igual ao
+  // node:sqlite (que já devolve number). Sem isso, JSON.stringify quebra
+  // nas respostas da API (bigint não serializa).
+  const toJs = (v) => (typeof v === "bigint" ? Number(v) : v);
+  const normalizeRow = (row) => {
+    const out = {};
+    for (const [k, v] of Object.entries(row)) out[k] = toJs(v);
+    return out;
+  };
+  return {
+    backend: "turso",
+    all: async (sql, params = []) => {
+      const r = await client.execute({ sql, args: params });
+      return r.rows.map(normalizeRow);
+    },
+    get: async (sql, params = []) => {
+      const r = await client.execute({ sql, args: params });
+      return r.rows.length ? normalizeRow(r.rows[0]) : undefined;
+    },
+    run: async (sql, params = [], opts = {}) => {
+      let finalSql = sql;
+      if (opts.returningId) finalSql = `${sql} RETURNING id`;
+      const r = await client.execute({ sql: finalSql, args: params });
+      // INSERT com RETURNING devolve o id em rows[0]; INSERT sem RETURNING
+      // devolve em lastInsertRowid. UPDATE/DELETE não têm id.
+      const lastInsertRowid =
+        r.rows[0]?.id != null
+          ? Number(r.rows[0].id)
+          : r.lastInsertRowid != null
+            ? Number(r.lastInsertRowid)
+            : undefined;
+      return { changes: Number(r.rowsAffected ?? 0), lastInsertRowid };
+    },
+    close: () => client.close(),
+  };
+}
+
 function makeSqliteImpl() {
   return (async () => {
     const { DatabaseSync } = await import("node:sqlite");
@@ -1249,10 +1313,14 @@ async function syncCatalog(impl, catalog) {
 
 let impl = null;
 let initPromise = null;
-let initInfo = { backend: usingPostgres ? "postgres" : "sqlite", catalogTotal: 0, catalogInserted: 0, catalogDeduped: 0, catalogSynced: 0 };
+let initInfo = { backend: usingTurso ? "turso" : usingPostgres ? "postgres" : "sqlite", catalogTotal: 0, catalogInserted: 0, catalogDeduped: 0, catalogSynced: 0 };
 
 async function init() {
-  const d = usingPostgres ? await makePgImpl() : await makeSqliteImpl();
+  const d = usingTurso
+    ? await makeLibsqlImpl(TURSO_DATABASE_URL, TURSO_AUTH_TOKEN)
+    : usingPostgres
+      ? await makePgImpl()
+      : await makeSqliteImpl();
   // O arquivo do catálogo quase nunca muda entre inicializações. Quando o
   // marcador confere (mesmo arquivo, banco já limpo e com os índices), a
   // inicialização pula a varredura completa do catálogo (dedupe + seed):
