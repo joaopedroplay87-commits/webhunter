@@ -303,7 +303,14 @@ function discoveredMobileCount(companies, leadMap) {
 }
 
 function publicUser(u) {
-  return { id: u.id, name: u.name, email: u.email, isAdmin: u.is_admin === 1 };
+  return {
+    id: u.id,
+    name: u.name,
+    email: u.email,
+    isAdmin: u.is_admin === 1,
+    displayName: u.display_name ?? null,
+    onboardingDone: u.onboarding_done === 1,
+  };
 }
 
 async function visibleCompanies(userId) {
@@ -367,8 +374,8 @@ async function createAccount({ name, email, passwordHash, googleId }) {
   // A primeira conta criada no WebHunter é a do dono: ela nasce administradora.
   const isAdmin = Number(countRow?.n ?? 0) === 0 ? 1 : 0;
   const info = await run(
-    "INSERT INTO users (name, email, password_hash, google_id, is_admin, created_at) VALUES (?, ?, ?, ?, ?, ?)",
-    [name, email, passwordHash ?? "", googleId ?? null, isAdmin, Date.now()],
+    "INSERT INTO users (name, email, password_hash, google_id, is_admin, onboarding_done, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+    [name, email, passwordHash ?? "", googleId ?? null, isAdmin, 0, Date.now()],
     { returningId: true },
   );
   const userId = Number(info.lastInsertRowid);
@@ -887,6 +894,43 @@ route("GET", "/api/me", async (req, res) => {
     },
     sessionExpiresAt: new Date(user.session_expires_at).toISOString(),
   });
+});
+
+// Tela de configuração inicial: aparece uma vez só, logo depois de criar
+// a conta (e-mail ou Google), antes de entrar no app. Salva as respostas
+// e marca o onboarding como concluído. Com skipped=true só marca como
+// concluído, sem gravar nada — ninguém fica preso na tela.
+const ONBOARDING_ROLES = ["Freelancer", "Agência", "Autônomo", "Empresa", "Outro"];
+const ONBOARDING_SERVICES = ["Sites", "Social media", "Tráfego pago", "Design", "Outro"];
+const ONBOARDING_GOALS = ["Conseguir mais clientes", "Vender mais sites", "Organizar minha prospecção", "Outro"];
+
+route("POST", "/api/onboarding", async (req, res, body) => {
+  const { user } = await requireUser(req);
+  if (body.skipped === true) {
+    await run("UPDATE users SET onboarding_done = 1 WHERE id = ?", [user.id]);
+    const fresh = await get("SELECT * FROM users WHERE id = ?", [user.id]);
+    return sendJson(res, 200, { ok: true, user: publicUser(fresh) });
+  }
+  const displayName = String(body.displayName ?? "").trim();
+  const phone = String(body.phone ?? "").trim();
+  const role = String(body.role ?? "").trim();
+  const mainService = String(body.mainService ?? "").trim();
+  const mainGoal = String(body.mainGoal ?? "").trim();
+  if (displayName && (displayName.length < 2 || displayName.length > 80)) {
+    throw httpError(400, "Escreva como devemos te chamar (pelo menos 2 letras).");
+  }
+  if (phone.length > 30) throw httpError(400, "Telefone muito longo.");
+  if (role && !ONBOARDING_ROLES.includes(role)) throw httpError(400, "Escolha como você atua.");
+  if (mainService && !ONBOARDING_SERVICES.includes(mainService)) {
+    throw httpError(400, "Escolha seu serviço principal.");
+  }
+  if (mainGoal && !ONBOARDING_GOALS.includes(mainGoal)) throw httpError(400, "Escolha seu objetivo principal.");
+  await run(
+    "UPDATE users SET display_name = ?, phone = ?, role = ?, main_service = ?, main_goal = ?, onboarding_done = 1 WHERE id = ?",
+    [displayName || null, phone || null, role || null, mainService || null, mainGoal || null, user.id],
+  );
+  const fresh = await get("SELECT * FROM users WHERE id = ?", [user.id]);
+  sendJson(res, 200, { ok: true, user: publicUser(fresh) });
 });
 
 // Prompts de sites: vitrine para todo mundo, uso só para quem pagou.
