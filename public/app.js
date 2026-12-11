@@ -488,6 +488,20 @@ const SITE_CLAIM_SWAPS = [
   },
 ];
 
+// Pontuação de prioridade do lead (0–100), calculada só com dados reais
+// que já existem no catálogo — nada inventado, nenhuma avaliação externa:
+//   situação do site: sem site +55, site fraco +40, site próprio +20
+//   telefone: celular +35, fixo +15, sem telefone 0
+//   cadastro completo (segmento e endereço preenchidos): +10
+// Um lead "perfeito" (sem site, com celular e cadastro completo) vale 100;
+// um lead com site próprio e só telefone fixo vale 35.
+function leadPriority(c) {
+  const site = c.siteStatus === "sem site" ? 55 : c.siteStatus === "site fraco" ? 40 : 20;
+  const phone = c.phoneKind === "mobile" ? 35 : c.phoneKind === "landline" ? 15 : 0;
+  const complete = (c.segment && String(c.segment).trim() && c.address && String(c.address).trim()) ? 10 : 0;
+  return Math.min(100, site + phone + complete);
+}
+
 function companyCard(c) {
   // Número oculto: o servidor tira o telefone no teste grátis, mas mantém
   // phoneKind — celular sem número na resposta é número pago, não ausência.
@@ -502,7 +516,7 @@ function companyCard(c) {
         : `<p class="small" style="margin:0">Telefone fixo — sem WhatsApp.</p>`
       : `<button type="button" class="btn btn-ghost" disabled>Sem telefone cadastrado</button>`;
   return `
-  <article class="card" data-card="${c.id}">
+  <article class="card lead-card" data-card="${c.id}">
     <div class="lead-head">
       <p class="lead-name">${esc(c.name)}</p>
       ${c.isReal ? '<span class="chip green">Empresa real</span>' : '<span class="chip">Importada</span>'}
@@ -510,6 +524,8 @@ function companyCard(c) {
     <p class="small muted" style="margin:4px 0">${esc(c.segment)} · ${esc(c.city)}/${esc(c.state)}</p>
     <p class="small" style="margin:2px 0">${esc(c.address)}</p>
     <p class="small" style="margin:6px 0">
+      <span class="chip lead-priority"><b>${leadPriority(c)}</b> Prioridade</span>
+      ${c.phoneKind === "mobile" ? '<span class="chip green">WhatsApp</span>' : ""}
       ${c.isLastSearch ? '<span class="chip green">Última busca</span>' : ""}
       <span class="chip ${c.siteStatus === "sem site" ? "amber" : ""}">${esc(c.siteStatus)}</span>
       <span class="chip">${esc(STATUS_LABELS[c.status] || c.status)}</span>

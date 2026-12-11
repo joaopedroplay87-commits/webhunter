@@ -585,3 +585,30 @@ code.k { background: var(--bg); border: 1px solid var(--border); border-radius: 
 .dv-usage-sub { color: #9CA3A3; font-size: 13px; margin: 2px 0 0; }
 .dv-bar { height: 8px; border-radius: 99px; background: #26292B; margin-top: 8px; overflow: hidden; }
 .dv-bar > span { display: block; height: 100%; background: #B8F135; border-radius: 99px; }
+
+/* ---------- lista de leads em cartões (estilo DevLeads) ---------- */
+/* Grade no PC (2 por linha), 1 por linha no celular. Cartões sempre
+   escuros (#16181A, bordas #26292B), selo de prioridade azul e botão de
+   ação verde-limão #B8F135. Só afeta #lead-list (Meus leads, para onde a
+   busca leva); Conversas, Histórico e Modelos não mudam. */
+#lead-list { display: grid; gap: 12px; }
+#lead-list .card { margin-top: 0; }
+#lead-list > .card:only-child { grid-column: 1 / -1; }
+@media (min-width: 900px) {
+  #lead-list { grid-template-columns: 1fr 1fr; }
+}
+.lead-card { background: #16181A; border-color: #26292B; color: #F5F5F0; }
+.lead-card .muted { color: #9CA3A3; }
+.lead-card .lead-name { color: #F5F5F0; }
+.lead-card .chip { background: #26292B; border-color: #3a3f42; color: #F5F5F0; }
+.lead-card .chip.green { background: #14532d; color: #bbf7d0; border-color: #166534; }
+.lead-card .chip.amber { background: #451a03; color: #fcd34d; border-color: #92400e; }
+/* Selo de prioridade azul, como o do DevLeads. */
+.lead-card .lead-priority { background: #B8F135; border-color: #B8F135; color: #0A0A0A; }
+.lead-card .lead-priority b { font-weight: 900; }
+.lead-card select, .lead-card textarea, .lead-card input { background: #1a1a1a; border-color: #2e2e2e; color: #fff; }
+.lead-card .btn-wa { background: #B8F135; color: #0A0A0A; }
+.lead-card .btn-ghost { border-color: #3a3f42; color: #F5F5F0; }
+.lead-card .btn-navy { background: #26292B; color: #F5F5F0; }
+.lead-card .btn-danger { border-color: #3a3f42; }
+.lead-card a { color: #B8F135; }
