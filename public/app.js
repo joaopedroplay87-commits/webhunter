@@ -7,6 +7,9 @@ const USER_KEY = "webhunter-user";
 let token = localStorage.getItem(TOKEN_KEY) || null;
 let user = null;
 try { user = JSON.parse(localStorage.getItem(USER_KEY) || "null"); } catch { user = null; }
+// Último /api/dashboard carregado (Início ou Buscar): alimenta o cartão do
+// plano no menu lateral sem uma chamada nova a cada navegação.
+let dashCache = null;
 let screen = "inicio";
 let segmentParam = "";
 // Aviso de uma busca que terminou sem empresa nova: aparece no topo de
@@ -411,6 +414,7 @@ function renderShell() {
       <p class="group-title">${esc(g.section)}</p>
       ${g.items.map((i) => `<button type="button" class="item ${screen === i.id ? "active" : ""}" data-go="${i.id}"><span style="width:24px;text-align:center" aria-hidden="true">${i.icon}</span>${esc(i.label)}${i.badge ? `<span class="menu-badge">${esc(i.badge)}</span>` : ""}</button>`).join("")}
     `).join("")}
+    <div id="sidebar-plan" class="side-plan" hidden></div>
     <div class="who">
       <div class="avatar" aria-hidden="true">${esc(displayName.slice(0, 1).toUpperCase())}</div>
       <div style="flex:1;min-width:0">
@@ -428,6 +432,26 @@ function renderShell() {
   $("#bottombar").querySelectorAll("[data-go]").forEach((b) => b.addEventListener("click", () => go(b.getAttribute("data-go"))));
   $("#more-btn").addEventListener("click", () => { $("#drawer-wrap").hidden = false; });
   $("#screen-title").textContent = TITLES[screen] || "WebHunter";
+  $("#screen-title").style.display = "";
+  renderSidebarPlan();
+}
+
+// Cartão do plano no menu lateral (estilo DevLeads): nome do plano, uso
+// com barra de progresso e o que resta — tudo com números reais do último
+// /api/dashboard (dashCache). Sem dados ainda, o cartão fica escondido.
+function renderSidebarPlan() {
+  const el = $("#sidebar-plan");
+  if (!el) return;
+  const d = dashCache;
+  if (!d) { el.hidden = true; return; }
+  el.hidden = false;
+  if (d.plan === "active") {
+    const pct = Math.min(100, Math.round((d.companiesUsed / d.companiesLimit) * 100));
+    el.innerHTML = `<p class="side-plan-kicker">Plano ${esc(planName(d.planTier))}</p><p class="side-plan-value">${d.companiesUsed}/${d.companiesLimit} empresas</p><div class="dv-bar"><span style="width:${pct}%"></span></div><p class="side-plan-sub">Restam ${Math.max(0, d.companiesRemaining)} no mês · ${d.sendsRemainingToday} envios hoje</p>`;
+  } else {
+    const pct = Math.min(100, Math.round((d.leadsUsed / d.leadsLimit) * 100));
+    el.innerHTML = `<p class="side-plan-kicker">Teste grátis</p><p class="side-plan-value">${d.leadsUsed}/${d.leadsLimit} leads</p><div class="dv-bar"><span style="width:${pct}%"></span></div><p class="side-plan-sub">Número e envio só no plano pago</p>`;
+  }
 }
 
 $("#drawer-btn").addEventListener("click", () => { $("#drawer-wrap").hidden = false; });
@@ -878,14 +902,30 @@ function renderScreen() {
 
 async function screenHome() {
   const [d, mine] = await Promise.all([api("/api/dashboard"), api("/api/my-payment-requests")]);
+  dashCache = d;
+  renderSidebarPlan();
   const pending = mine.requests.find((r) => r.status === "pendente");
   const rejected = mine.requests.find((r) => r.status === "recusado");
+  // Saudação com selo do plano (estilo DevLeads): vira o cabeçalho do
+  // Início, no lugar do título genérico "Início".
+  const hour = new Date().getHours();
+  const greetWord = hour < 12 ? "Bom dia" : hour < 18 ? "Boa tarde" : "Boa noite";
+  const firstName = (user?.displayName || user?.name || "").split(" ")[0];
+  const greetSeal = d.plan === "active" ? `Plano ${planName(d.planTier)}` : "Teste grátis";
+  const greetBlock = `
+    <div class="dv-greet">
+      <div><p class="kicker">Início</p><h2 class="font-display">${esc(greetWord)}${firstName ? `, ${esc(firstName)}` : ""}</h2></div>
+      <span class="dv-seal">${esc(greetSeal)}</span>
+    </div>`;
   const planCard = d.plan === "active"
-    ? `<section class="card"><h2 class="font-display">Plano ${planName(d.planTier)} ativo</h2>
-       <p>Seu acesso completo está liberado${d.planMaterial ? ", incluindo o material Como vender sites com IA" : ""}${d.planExpiresAt ? `, válido até <b>${new Date(d.planExpiresAt).toLocaleDateString("pt-BR")}</b>` : ""}. Restam <b>${Math.max(0, d.companiesRemaining)}</b> empresas no seu plano (${d.companiesUsed}/${d.companiesLimit} no mês) e <b>${Math.max(0, d.sendsRemainingToday)}</b> envios hoje.</p></section>`
-    : `<section class="card"><h2 class="font-display">Teste grátis</h2>
+    ? `<section class="card"><p class="kicker">Seu plano</p><h2 class="font-display">Plano ${planName(d.planTier)} ativo</h2>
+       <p>Seu acesso completo está liberado${d.planMaterial ? ", incluindo o material Como vender sites com IA" : ""}${d.planExpiresAt ? `, válido até <b>${new Date(d.planExpiresAt).toLocaleDateString("pt-BR")}</b>` : ""}.</p>
+       <div class="dv-bar"><span style="width:${Math.min(100, Math.round((d.companiesUsed / d.companiesLimit) * 100))}%"></span></div>
+       <p class="dv-usage-sub" style="margin-top:8px">Restam <b>${Math.max(0, d.companiesRemaining)}</b> empresas no seu plano (${d.companiesUsed}/${d.companiesLimit} no mês) e <b>${Math.max(0, d.sendsRemainingToday)}</b> envios hoje.</p></section>`
+    : `<section class="card"><p class="kicker">Seu plano</p><h2 class="font-display">Teste grátis</h2>
        <p>Restam <b>${Math.max(0, d.leadsRemaining)}</b> leads com WhatsApp no teste grátis. Para ver o número e mandar mensagens, assine um plano.</p>
-       <button type="button" class="btn btn-green" id="home-pix">Liberar acesso completo com Pix</button></section>`;
+       <div class="dv-bar"><span style="width:${Math.min(100, Math.round((d.leadsUsed / d.leadsLimit) * 100))}%"></span></div>
+       <button type="button" class="btn btn-green" id="home-pix" style="margin-top:14px">Liberar acesso completo com Pix</button></section>`;
   const paymentCard = pending
     ? `<section class="card" style="border-color:var(--warn)"><h3 class="font-display" style="margin-bottom:4px">Pagamento aguardando confirmação</h3>
        <p class="small">Seu pedido do plano ${planName(pending.tier)} (${brl(pending.totalCents / 100)}) foi enviado. O administrador confere o Pix no extrato do banco e libera seu acesso. Nada é liberado antes dessa confirmação.</p></section>`
@@ -944,8 +984,12 @@ async function screenHome() {
       <p class="dv-kicker">Limite do plano atual</p>
       <div>${usageRows}</div>
     </section>`;
+  // O título genérico "Início" some: a saudação vira o cabeçalho.
+  $("#screen-title").style.display = "none";
   root().innerHTML = `
-    <div class="grid2">
+    ${greetBlock}
+    <p class="kicker">Ações rápidas</p>
+    <div class="dv-actions">
       <button type="button" class="btn btn-green" id="home-search">Buscar leads</button>
       <button type="button" class="btn btn-ghost" id="home-leads">Meus leads →</button>
     </div>
@@ -1020,6 +1064,8 @@ const BRAZIL_STATES = [
 
 async function screenSearch() {
   const d = await api("/api/dashboard");
+  dashCache = d;
+  renderSidebarPlan();
   // Cota zerada: o botão nem deixa buscar (antes, a busca rodava e voltava
   // 0). No teste grátis a cota é de leads com WhatsApp revelados; no plano
   // pago, de empresas reveladas no mês. O servidor continua barrando por segurança.
@@ -1031,6 +1077,9 @@ async function screenSearch() {
     : paidExhausted
       ? `Você usou as ${d.companiesLimit} empresas do seu plano ${planName(d.planTier)}. ${PLAN_NEXT[d.planTier] ? `Renove ou suba para o ${PLAN_NEXT[d.planTier]}.` : "Renove para continuar buscando."}`
       : "";
+  const remainingLine = d.plan === "active"
+    ? `Restam <b>${Math.max(0, d.companiesRemaining)}</b> empresas no seu plano (${d.companiesUsed}/${d.companiesLimit} no mês). A busca revela empresas reais do catálogo que você ainda não encontrou.`
+    : `Restam <b>${Math.max(0, d.leadsRemaining)}</b> leads no teste grátis. A busca revela empresas reais do catálogo que você ainda não encontrou.`;
   // Seletores de Estado e Cidade: "" no estado = Brasil todo; cidade nula =
   // todas as cidades (do estado escolhido ou do Brasil todo).
   let selState = "";
@@ -1038,7 +1087,8 @@ async function screenSearch() {
   const stateName = (uf) => BRAZIL_STATES.find((s) => s.uf === uf)?.name ?? "";
   root().innerHTML = `
   <div id="search-form-wrap">
-    <section class="card">
+    <section class="card sr-form">
+      <p class="kicker">Nova busca</p>
       <h2 class="font-display">Encontrar empresas</h2>
       <p style="font-weight:600;font-size:14px;margin:10px 0 6px">Estado</p>
       <button type="button" class="picker-btn" id="search-state" aria-haspopup="listbox" aria-label="Escolher estado da busca">
@@ -1076,7 +1126,7 @@ async function screenSearch() {
       </div>
       <button type="button" class="btn btn-green" id="search-btn" style="margin-top:16px" ${searchDisabled ? "disabled" : ""}>Buscar 10 contatos</button>
       ${searchDisabled ? `<p class="error" style="margin-top:8px">${esc(exhaustedHint)}</p>` : ""}
-      <p class="hint" style="margin-top:8px">A busca revela empresas reais do catálogo que você ainda não encontrou. No teste grátis, o total de leads revelados é 10.</p>
+      <p class="hint sr-remaining">${remainingLine}</p>
       <p id="search-error" class="error" role="alert" hidden></p>
     </section>
     <div id="search-results" style="margin-top:12px"></div>
@@ -1354,8 +1404,19 @@ async function leadsScreen({ onlyDiscovered, title }) {
   const cities = [...new Map(companies.map((c) => [`${c.city}|${c.state}`, c])).values()];
   const segments = [...new Set(companies.map((c) => c.segment))].sort();
   const notice = leadsNotice; leadsNotice = null;
+  // Próximo passo explícito (estilo DevLeads): banner "Sua próxima ação"
+  // com o primeiro lead da lista e botão direto para gerar a abordagem.
+  const firstLead = companies[0] || null;
+  const nextAction = firstLead ? `
+    <section class="card dv-card">
+      <p class="dv-kicker">Sua próxima ação</p>
+      <h3 class="font-display" style="margin:0 0 4px;font-size:19px">Gere a abordagem do primeiro lead</h3>
+      <p class="dv-progress">Primeiro da lista: <b style="color:#F5F5F0">${esc(firstLead.name)}</b> · ${esc(firstLead.segment)} — ${esc(firstLead.city)}/${esc(firstLead.state)}</p>
+      <button type="button" class="btn btn-green" id="lead-next-approach" style="width:auto">Gerar abordagem</button>
+    </section>` : "";
   root().innerHTML = `
     ${notice ? `<section class="card" style="border-color:var(--warn)"><p style="margin:0">${esc(notice)}</p></section>` : ""}
+    ${nextAction}
     <section class="card sr-leads-filter">
       <label for="lead-q">Buscar por nome, endereço ou segmento</label>
       <input type="text" id="lead-q" maxlength="120" placeholder="Ex.: desentupidora">
@@ -1378,6 +1439,7 @@ async function leadsScreen({ onlyDiscovered, title }) {
     <p id="lead-count" style="font-weight:700;margin:14px 0 2px"></p>
     <p id="lead-last" class="small muted" style="margin:0 0 10px"></p>
     <div id="lead-list"></div>`;
+  let shownList = companies;
   function apply() {
     const q = $("#lead-q").value.trim().toLowerCase();
     const [city, state] = $("#lead-city").value ? $("#lead-city").value.split("|") : ["", ""];
@@ -1408,6 +1470,7 @@ async function leadsScreen({ onlyDiscovered, title }) {
       if (byDate !== 0) return byDate;
       return a.name.localeCompare(b.name);
     });
+    shownList = list;
     $("#lead-count").textContent = `${list.length} empresa(s)`;
     // Contador da última busca (no máximo 10 por busca): independe dos
     // filtros acima, é o total revelado na busca mais recente.
@@ -1423,6 +1486,11 @@ async function leadsScreen({ onlyDiscovered, title }) {
     $(`#${id}`).addEventListener("change", apply);
   });
   apply();
+  const nextBtn = $("#lead-next-approach");
+  if (nextBtn) nextBtn.addEventListener("click", () => {
+    const c = shownList[0] || companies[0];
+    if (c) openApproach(c);
+  });
 }
 
 function screenLeads() { return leadsScreen({ onlyDiscovered: true, title: "Meus leads" }); }
