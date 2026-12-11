@@ -124,6 +124,7 @@ function showAuth(errorMsg) {
 function applyAuthMode() {
   const reg = authMode === "register";
   $("#auth-title").textContent = reg ? "Criar conta e testar grátis" : "Entrar no WebHunter";
+  $("#auth-tagline").hidden = !reg;
   $("#google-btn-label").textContent = reg ? "Criar conta com Google" : "Entrar com Google";
   $("#name-field").hidden = !reg;
   $("#password2-field").hidden = !reg;
@@ -2380,6 +2381,13 @@ async function renderAdminSupport(content) {
       renderShell();
       renderScreen();
     } catch { /* a api já deslogou se a sessão venceu */ }
+  } else if (new URLSearchParams(location.search).get("cadastro") === "1") {
+    // Deep link (link da bio do Instagram): ?cadastro=1 abre a tela de criar
+    // conta direto em modo cadastro, sem passar pela landing. Os botões da
+    // landing põem authMode="login", por isso o modo register é forçado aqui.
+    // Logado, o parâmetro é ignorado: o if acima já levou para o app.
+    authMode = "register";
+    showAuth();
   } else {
     showLanding();
   }
