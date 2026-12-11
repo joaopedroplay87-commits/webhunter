@@ -1,1 +1,37 @@
-{"$schema":"https://openapi.vercel.sh/vercel.json","functions":{"api/index.js":{"includeFiles":"{data/companies.json,server/prompts-data.mjs}"}},"outputDirectory":"public","regions":["gru1"],"rewrites":[{"destination":"/api/index.js","source":"/api/:path*"},{"destination":"/api/index.js","source":"/auth/:path*"},{"destination":"/index.html","source":"/(.*)"}]}
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "functions": {
+    "api/index.js": {
+      "includeFiles": "{data/companies.json,server/prompts-data.mjs}"
+    }
+  },
+  "outputDirectory": "public",
+  "regions": [
+    "gru1"
+  ],
+  "rewrites": [
+    {
+      "destination": "/api/index.js",
+      "source": "/api/:path*"
+    },
+    {
+      "destination": "/api/index.js",
+      "source": "/auth/:path*"
+    },
+    {
+      "destination": "/index.html",
+      "source": "/(.*)"
+    }
+  ],
+  "headers": [
+    {
+      "source": "/(.*)",
+      "headers": [
+        {
+          "key": "Cache-Control",
+          "value": "public, max-age=0, must-revalidate"
+        }
+      ]
+    }
+  ]
+}
