@@ -23,20 +23,42 @@ const LOGIN_MAX_FAILURES = 5;
 const LOGIN_LOCK_MS = 15 * 60 * 1000;
 const TRIAL_LEADS = 10;
 // O teste grátis NÃO tem envios: buscar e achar leads é grátis, mas mandar
-// mensagem no WhatsApp exige plano pago ativo (Pro ou Ultra) — ou ser o
+// mensagem no WhatsApp exige plano pago ativo (qualquer plano) — ou ser o
 // administrador. Não existe mais cota de mensagens grátis no teste.
-const PLAN_TOTAL_CENTS = { pro: 1990, ultra: 3490 };
+const PLAN_TOTAL_CENTS = { pro: 1990, ultra: 3490, mega: 5990, master: 9990 };
 const MATERIAL_CENTS = 1000;
 
-// Planos pagos: valem 30 dias a partir da liberação. Dentro da validade,
-// cada busca executada conta 1 no limite do dia (Pro 350, Ultra 700) e cada
-// envio conta 1 no limite de 200 envios por dia, igual para os dois planos.
-// Vencidos os 30 dias, a conta volta ao comportamento do teste grátis.
-// No teste grátis não há envios: mandar mensagem exige plano pago ativo.
+// Planos pagos (4, copiando o modelo do DevLeads com preços mais baixos):
+// Pro R$ 19,90 = 150 empresas/mês, Ultra R$ 34,90 = 400, Mega R$ 59,90 =
+// 800, Master R$ 99,90 = 1.200. Valem 30 dias a partir da liberação.
+// Dentro da validade, o limite é de empresas com WhatsApp reveladas no
+// período do plano, e cada envio conta 1 no limite de 200 envios por dia,
+// igual para os quatro planos. Vencidos os 30 dias, a conta volta ao
+// comportamento do teste grátis. No teste grátis não há envios: mandar
+// mensagem exige plano pago ativo.
 const PLAN_DAYS = 30;
 const PLAN_MS = PLAN_DAYS * 24 * 60 * 60 * 1000;
-const PLAN_SEARCHES_PER_DAY = { pro: 350, ultra: 700 };
+const PLAN_TIERS = ["pro", "ultra", "mega", "master"];
+const PLAN_NAMES = { pro: "Pro", ultra: "Ultra", mega: "Mega", master: "Master" };
+const PLAN_NEXT = { pro: "Ultra", ultra: "Mega", mega: "Master", master: null };
+const PLAN_COMPANIES_PER_PERIOD = { pro: 150, ultra: 400, mega: 800, master: 1200 };
 const PLAN_SENDS_PER_DAY = 200;
+
+function planNameOf(tier) {
+  return PLAN_NAMES[tier] ?? "Pro";
+}
+
+function validTier(t) {
+  return PLAN_TIERS.includes(t) ? t : "pro";
+}
+
+// Mensagem de teto do plano: "Você usou as 150 empresas do seu plano Pro.
+// Renove ou suba para o Ultra." No Master (não há plano acima) a saída é
+// só a renovação.
+function planLimitMessage(info) {
+  const next = PLAN_NEXT[info.tier];
+  return `Você usou as ${info.companiesPerPeriod} empresas do seu plano ${planNameOf(info.tier)}. ${next ? `Renove ou suba para o ${next}.` : "Renove para continuar buscando."}`;
+}
 
 const DEFAULT_TEMPLATES = [
   {
@@ -173,9 +195,9 @@ function httpError(status, message, code) {
 // ---------- plano da conta (validade e limites do dia) ----------
 
 function planInfoOf(user) {
-  const tier = user.plan_tier === "ultra" ? "ultra" : user.plan_tier === "pro" ? "pro" : null;
+  const tier = PLAN_TIERS.includes(user.plan_tier) ? user.plan_tier : null;
   if (user.plan !== "active") {
-    return { active: false, expired: false, tier, expiresAt: null, searchesPerDay: 0, sendsPerDay: 0 };
+    return { active: false, expired: false, tier, expiresAt: null, periodStart: null, companiesPerPeriod: 0, sendsPerDay: 0 };
   }
   // Contas liberadas antes desta regra não têm plan_expires_at gravado: a
   // validade é calculada da data de liberação + 30 dias.
@@ -184,12 +206,17 @@ function planInfoOf(user) {
     (user.plan_activated_at ? user.plan_activated_at + PLAN_MS : null);
   const expired = expiresAt !== null && expiresAt <= Date.now();
   const effectiveTier = tier ?? "pro";
+  // Início do período da cota mensal: a liberação do plano. Sem data de
+  // liberação, volta 30 dias a partir do vencimento.
+  const periodStart =
+    user.plan_activated_at ?? (expiresAt !== null ? expiresAt - PLAN_MS : null);
   return {
     active: !expired,
     expired,
     tier: effectiveTier,
     expiresAt,
-    searchesPerDay: expired ? 0 : PLAN_SEARCHES_PER_DAY[effectiveTier],
+    periodStart,
+    companiesPerPeriod: expired ? 0 : PLAN_COMPANIES_PER_PERIOD[effectiveTier],
     sendsPerDay: expired ? 0 : PLAN_SENDS_PER_DAY,
   };
 }
@@ -300,6 +327,28 @@ function discoveredMobileCount(companies, leadMap) {
     if (phoneKindOf(effectivePhone(c ?? {}, lead)) === "mobile") n++;
   }
   return n;
+}
+
+// Quantos leads com WhatsApp o usuário revelou DENTRO do período do plano
+// pago (da liberação até hoje): é a cota mensal do plano (Pro 150, Ultra
+// 400, Mega 800, Master 1.200 por mês). Lead revelado no teste grátis ou
+// num plano anterior não conta — só o que foi descoberto depois da
+// liberação do plano atual. Renovar (liberar de novo) zera a contagem,
+// porque a liberação nova marca um novo período.
+function discoveredMobileCountSince(companies, leadMap, sinceMs) {
+  const byId = new Map(companies.map((c) => [c.id, c]));
+  let n = 0;
+  for (const lead of leadMap.values()) {
+    if (!lead.discovered_at || lead.discovered_at < sinceMs) continue;
+    const c = byId.get(lead.company_id);
+    if (phoneKindOf(effectivePhone(c ?? {}, lead)) === "mobile") n++;
+  }
+  return n;
+}
+
+function companiesUsedInPeriod(info, companies, leadMap) {
+  if (!info.active) return 0;
+  return discoveredMobileCountSince(companies, leadMap, info.periodStart ?? 0);
 }
 
 function publicUser(u) {
@@ -1022,7 +1071,11 @@ route("GET", "/api/dashboard", async (req, res) => {
   const approachReady =
     sends.length > 0 ||
     userTemplates.some((t) => !DEFAULT_TEMPLATES.some((dt) => dt.title === t.title && dt.body === t.body));
-  const searchesToday = info.active ? await searchesTodayCount(user.id) : 0;
+  // Cota mensal do plano pago: empresas com WhatsApp reveladas no período
+  // (da liberação até hoje). No teste grátis a cota continua sendo os
+  // 10 leads revelados no total.
+  const companiesUsed = info.active ? companiesUsedInPeriod(info, companies, leadMap) : 0;
+  const companiesLimit = info.companiesPerPeriod;
   sendJson(res, 200, {
     total: merged.length,
     realCount: merged.filter((c) => c.isReal).length,
@@ -1044,18 +1097,19 @@ route("GET", "/api/dashboard", async (req, res) => {
     // teste grátis tem 0 envios. A tela usa isto para mostrar o bloqueio
     // antes mesmo de abrir o formulário do WhatsApp.
     canSend: info.active || user.is_admin === 1,
-    searchesToday,
-    searchesRemainingToday: info.active ? Math.max(0, info.searchesPerDay - searchesToday) : -1,
+    companiesUsed,
+    companiesRemaining: info.active ? Math.max(0, companiesLimit - companiesUsed) : -1,
+    companiesLimit,
     sendsRemainingToday: info.active ? Math.max(0, info.sendsPerDay - sentToday) : -1,
-    searchLimitPerDay: info.searchesPerDay,
     sendLimitPerDay: info.sendsPerDay,
     discoveredCount: discoveredLeads.length,
     newLeads7d: discoveredLeads.filter((l) => l.discovered_at >= weekAgo).length,
-    leadsRemaining: isTrial ? Math.max(0, TRIAL_LEADS - trialLeadsUsed) : -1,
+    leadsRemaining: isTrial ? Math.max(0, TRIAL_LEADS - trialLeadsUsed) : Math.max(0, companiesLimit - companiesUsed),
     // Contadores de uso do Início (números reais): no teste grátis o teto
-    // é de leads com WhatsApp (10); no plano pago não há teto de leads.
-    leadsUsed: isTrial ? trialLeadsUsed : discoveredLeads.length,
-    leadsLimit: isTrial ? TRIAL_LEADS : -1,
+    // é de leads com WhatsApp (10); no plano pago o teto é de empresas
+    // reveladas no período do plano (150/400/800/1.200 por mês).
+    leadsUsed: isTrial ? trialLeadsUsed : companiesUsed,
+    leadsLimit: isTrial ? TRIAL_LEADS : companiesLimit,
     approachReady,
     // O teste grátis tem 0 mensagens: o campo fica só por compatibilidade.
     messagesRemaining: isTrial ? 0 : -1,
@@ -1067,8 +1121,8 @@ route("GET", "/api/dashboard", async (req, res) => {
 
 // Prévia da busca sem gastar cota nem salvar nada: só conta os números
 // reais do cartão de progresso da busca (lugares analisados, já salvos e
-// sem celular desta busca). Respeita o mesmo limite de buscas do plano
-// pago da busca de verdade, para o erro aparecer antes da animação.
+// sem celular desta busca). Respeita o mesmo limite mensal de empresas do
+// plano pago da busca de verdade, para o erro aparecer antes da animação.
 route("POST", "/api/search-preview", async (req, res, body) => {
   const { user } = await requireUser(req);
   const city = String(body.city ?? "");
@@ -1087,20 +1141,19 @@ route("POST", "/api/search-preview", async (req, res, body) => {
     : (c.site_status === "sem site" || c.site_status === "site fraco");
   const info = planInfoOf(user);
   const isTrial = !info.active;
-  if (info.active) {
-    const searchesToday = await searchesTodayCount(user.id);
-    if (searchesToday >= info.searchesPerDay) {
-      throw httpError(
-        400,
-        `Você atingiu o limite de ${info.searchesPerDay} buscas de hoje do plano ${info.tier === "ultra" ? "Ultra" : "Pro"}. O limite renova amanhã. Para buscar mais hoje, fale com o suporte.`,
-      );
-    }
-  }
   const companies = await visibleCompanies(user.id);
   const leadMap = await leadsByUser(user.id);
   const discoveredCount = discoveredMobileCount(companies, leadMap);
   let allowed = 10;
   if (isTrial) allowed = Math.min(allowed, Math.max(0, TRIAL_LEADS - discoveredCount));
+  // Plano pago: a cota é mensal, de empresas com WhatsApp reveladas no
+  // período. Sem saldo, a prévia já barra antes da animação da busca.
+  if (info.active) {
+    const companiesUsed = companiesUsedInPeriod(info, companies, leadMap);
+    const remaining = Math.max(0, info.companiesPerPeriod - companiesUsed);
+    if (remaining <= 0) throw httpError(400, planLimitMessage(info));
+    allowed = Math.min(allowed, remaining);
+  }
   const segKeys = new Set(segments.map(normalizeSegmentKey));
   // Padrão, lead é empresa SEM site ou com site fraco, com celular: empresa
   // com site próprio não é lead (o produto é achar quem não tem site ou tem
@@ -1146,16 +1199,6 @@ route("POST", "/api/search", async (req, res, body) => {
     : (c.site_status === "sem site" || c.site_status === "site fraco");
   const info = planInfoOf(user);
   const isTrial = !info.active;
-  let searchesToday = 0;
-  if (info.active) {
-    searchesToday = await searchesTodayCount(user.id);
-    if (searchesToday >= info.searchesPerDay) {
-      throw httpError(
-        400,
-        `Você atingiu o limite de ${info.searchesPerDay} buscas de hoje do plano ${info.tier === "ultra" ? "Ultra" : "Pro"}. O limite renova amanhã. Para buscar mais hoje, fale com o suporte.`,
-      );
-    }
-  }
   const companies = await visibleCompanies(user.id);
   const leadMap = await leadsByUser(user.id);
   const discoveredCount = discoveredMobileCount(companies, leadMap);
@@ -1164,6 +1207,15 @@ route("POST", "/api/search", async (req, res, body) => {
   if (isTrial) {
     allowed = Math.min(allowed, Math.max(0, TRIAL_LEADS - discoveredCount));
     if (allowed < limit) cappedByTrial = true;
+  }
+  // Plano pago: a cota é mensal, de empresas com WhatsApp reveladas no
+  // período. Bateu o teto, a busca é bloqueada no servidor.
+  let companiesRemaining = -1;
+  if (info.active) {
+    const companiesUsed = companiesUsedInPeriod(info, companies, leadMap);
+    companiesRemaining = Math.max(0, info.companiesPerPeriod - companiesUsed);
+    if (companiesRemaining <= 0) throw httpError(400, planLimitMessage(info));
+    allowed = Math.min(allowed, companiesRemaining);
   }
   const segKeys = new Set(segments.map(normalizeSegmentKey));
   // Padrão, só vira lead empresa sem site ou com site fraco E com celular:
@@ -1205,11 +1257,10 @@ route("POST", "/api/search", async (req, res, body) => {
       found.push(mergeCompany(c, row, segMap, showPhone));
     }
   }
-  // A busca executada conta 1 no limite do dia do plano, tenha ela
-  // encontrado contatos novos ou não.
+  // A busca fica registrada no histórico (não conta mais no limite: o
+  // limite do plano pago é de empresas reveladas no mês, não de buscas).
   if (info.active) {
     await run("INSERT INTO search_log (user_id, found_count, created_at) VALUES (?, ?, ?)", [user.id, found.length, now]);
-    searchesToday += 1;
   }
   // Guarda os lugares desta busca como a "última busca" da conta: a tela
   // de leads deixa a cidade procurada em primeiro. Busca que não encontrou
@@ -1228,7 +1279,7 @@ route("POST", "/api/search", async (req, res, body) => {
     found,
     totalDiscovered: discoveredCount + mobileFound,
     cappedByTrial,
-    searchesRemainingToday: info.active ? Math.max(0, info.searchesPerDay - searchesToday) : -1,
+    companiesRemaining: info.active ? Math.max(0, companiesRemaining - mobileFound) : -1,
     planExpired: info.expired,
   });
 });
@@ -1369,12 +1420,13 @@ route("POST", "/api/send", async (req, res, body) => {
     throw httpError(404, "Empresa não encontrada.");
   }
   const info = planInfoOf(user);
-  // Mandar mensagem é só no plano pago (Pro/Ultra) ou para o administrador:
-  // o teste grátis só busca e acha leads, não envia nada (0 envios grátis).
-  // O bloqueio vem antes de qualquer checagem de telefone, para a resposta
-  // não revelar se a empresa tem telefone ou se é fixo.
+  // Mandar mensagem é só no plano pago (Pro, Ultra, Mega ou Master) ou para
+  // o administrador: o teste grátis só busca e acha leads, não envia nada
+  // (0 envios grátis). O bloqueio vem antes de qualquer checagem de
+  // telefone, para a resposta não revelar se a empresa tem telefone ou se
+  // é fixo.
   if (!info.active && user.is_admin !== 1) {
-    throw httpError(403, "Pra mandar mensagem, assine o Pro ou o Ultra.", "plan_required");
+    throw httpError(403, "Pra mandar mensagem, assine um plano.", "plan_required");
   }
   const lead = await get(
     "SELECT * FROM user_leads WHERE user_id = ? AND company_id = ?",
@@ -1389,7 +1441,7 @@ route("POST", "/api/send", async (req, res, body) => {
   if (sentToday >= PLAN_SENDS_PER_DAY) {
     throw httpError(
       400,
-      `Você atingiu o limite de ${PLAN_SENDS_PER_DAY} envios de hoje do plano ${info.tier === "ultra" ? "Ultra" : "Pro"}. O limite renova amanhã.`,
+      `Você atingiu o limite de ${PLAN_SENDS_PER_DAY} envios de hoje do plano ${planNameOf(info.tier)}. O limite renova amanhã.`,
     );
   }
   await run(
@@ -1645,7 +1697,7 @@ route("POST", "/api/payment-requests", async (req, res, body) => {
   if (pending) {
     throw httpError(400, "Você já tem um pedido aguardando confirmação. Aguarde o administrador conferir o pagamento.");
   }
-  const tier = body.tier === "ultra" ? "ultra" : "pro";
+  const tier = validTier(body.tier);
   const material = body.material === true;
   const payerName = String(body.payerName ?? "").trim().slice(0, 80);
   if (payerName.length < 2) throw httpError(400, "Escreva o nome de quem pagou.");
@@ -1682,7 +1734,7 @@ route("POST", "/api/mp/pix", async (req, res, body) => {
   if (!accessToken) {
     throw httpError(400, "O Mercado Pago ainda não está conectado. Use a chave Pix direta nesta tela.");
   }
-  const tier = body.tier === "ultra" ? "ultra" : "pro";
+  const tier = validTier(body.tier);
   const material = body.material === true;
   const payerName = String(body.payerName ?? "").trim().slice(0, 80);
   if (payerName.length < 2) throw httpError(400, "Escreva seu nome completo para gerar o Pix.");
@@ -1710,7 +1762,7 @@ route("POST", "/api/mp/pix", async (req, res, body) => {
     idempotencyKey: idem,
     bodyJson: JSON.stringify({
       transaction_amount: totalCents / 100,
-      description: `WebHunter plano ${tier === "ultra" ? "Ultra" : "Pro"} 30 dias${material ? " + material Como vender sites com IA" : ""}`,
+      description: `WebHunter plano ${planNameOf(tier)} 30 dias${material ? " + material Como vender sites com IA" : ""}`,
       payment_method_id: "pix",
       external_reference: `webhunter-mp-${rowId}`,
       payer: {
@@ -1878,7 +1930,7 @@ route("GET", "/api/kiwify/checkout", async (req, res, _body, query) => {
   if (planInfoOf(user).active) {
     throw httpError(400, "Seu plano já está ativo e dentro da validade. Se quiser renovar, fale com o suporte.");
   }
-  const tier = query.get("tier") === "ultra" ? "ultra" : "pro";
+  const tier = validTier(query.get("tier"));
   const material = query.get("material") === "1";
   const settings = await loadKiwifySettings();
   // Link do plano com kit: se o administrador cadastrou um produto separado
@@ -1956,7 +2008,7 @@ function kiwifyPlanOf(body, settings) {
   const productName = kiwifyField(body, "Product.name", "product.name", "product_name");
   if (productName) {
     const lower = productName.toLowerCase();
-    const tier = /ultra/.test(lower) ? "ultra" : /\bpro\b/.test(lower) ? "pro" : null;
+    const tier = /master/.test(lower) ? "master" : /mega/.test(lower) ? "mega" : /ultra/.test(lower) ? "ultra" : /\bpro\b/.test(lower) ? "pro" : null;
     if (tier) return { tier, material: /kit|material|como vender/i.test(productName) };
   }
   const amount = kiwifyNumber(body, "amount", "total_amount", "order_amount", "total", "price", "value", "Product.price", "product.price", "Product.amount", "product.amount");
@@ -1967,6 +2019,10 @@ function kiwifyPlanOf(body, settings) {
       2990: { tier: "pro", material: true },
       3490: { tier: "ultra", material: false },
       4490: { tier: "ultra", material: true },
+      5990: { tier: "mega", material: false },
+      6990: { tier: "mega", material: true },
+      9990: { tier: "master", material: false },
+      10990: { tier: "master", material: true },
     };
     if (byAmount[cents]) return byAmount[cents];
   }
@@ -2205,6 +2261,15 @@ async function saveCaktoSettings(s) {
   }
 }
 
+// Mega e Master ainda não têm produto na Cakto (criar produto na Cakto):
+// quando existirem, colar aqui os links de checkout dos produtos (ou
+// cadastrar nas configurações do admin) e o botão "Em breve" some
+// sozinho. Enquanto estiver vazio, o checkout do plano devolve "Em breve".
+const CAKTO_URL_MEGA = "";
+const CAKTO_URL_MEGA_KIT = "";
+const CAKTO_URL_MASTER = "";
+const CAKTO_URL_MASTER_KIT = "";
+
 // Link de checkout da Cakto para o plano escolhido, com os dados da conta
 // pré-preenchidos (parâmetros documentados: email, name) e o id do usuário
 // em callback, que volta no webhook (data.callback) para amarrar o pedido
@@ -2216,19 +2281,31 @@ route("GET", "/api/cakto/checkout", async (req, res, _body, query) => {
   if (planInfoOf(user).active) {
     throw httpError(400, "Seu plano já está ativo e dentro da validade. Se quiser renovar, fale com o suporte.");
   }
-  const tier = query.get("tier") === "ultra" ? "ultra" : "pro";
+  const tier = validTier(query.get("tier"));
   const material = query.get("material") === "1";
   const settings = await loadCaktoSettings();
   // Link do plano com kit: se o administrador cadastrou um produto separado
   // (Pro + kit / Ultra + kit), usa ele; se não, usa o link do plano e o kit
-  // entra como order bump dentro do checkout da Cakto.
-  const baseLink = tier === "ultra" ? settings.checkoutUltra : settings.checkoutPro;
-  const kitLink = tier === "ultra" ? settings.checkoutUltraKit : settings.checkoutProKit;
+  // entra como order bump dentro do checkout da Cakto. Mega e Master usam
+  // as constantes CAKTO_URL_* acima (ainda vazias: produto não criado).
+  const baseLink =
+    tier === "ultra" ? settings.checkoutUltra
+    : tier === "mega" ? CAKTO_URL_MEGA
+    : tier === "master" ? CAKTO_URL_MASTER
+    : settings.checkoutPro;
+  const kitLink =
+    tier === "ultra" ? settings.checkoutUltraKit
+    : tier === "mega" ? CAKTO_URL_MEGA_KIT
+    : tier === "master" ? CAKTO_URL_MASTER_KIT
+    : settings.checkoutProKit;
   let base = baseLink;
   let kitViaOrderBump = false;
   if (material && kitLink) base = kitLink;
   else if (material && !kitLink) kitViaOrderBump = true;
   if (!base) {
+    if (tier === "mega" || tier === "master") {
+      throw httpError(400, `O plano ${planNameOf(tier)} ainda não está à venda. Em breve.`);
+    }
     throw httpError(400, "O pagamento pela Cakto ainda não está configurado. Fale com o suporte.");
   }
   let url;
@@ -2308,7 +2385,7 @@ function caktoPlanOf(data, settings) {
   const productName = caktoField(data, "product.name");
   if (productName) {
     const lower = productName.toLowerCase();
-    const tier = /ultra/.test(lower) ? "ultra" : /\bpro\b/.test(lower) ? "pro" : null;
+    const tier = /master/.test(lower) ? "master" : /mega/.test(lower) ? "mega" : /ultra/.test(lower) ? "ultra" : /\bpro\b/.test(lower) ? "pro" : null;
     if (tier) return { tier, material: /kit|material|como vender/i.test(productName) };
   }
   const amount = caktoNumber(data, "amount", "offer.price");
@@ -2319,6 +2396,10 @@ function caktoPlanOf(data, settings) {
       2990: { tier: "pro", material: true },
       3490: { tier: "ultra", material: false },
       4490: { tier: "ultra", material: true },
+      5990: { tier: "mega", material: false },
+      6990: { tier: "mega", material: true },
+      9990: { tier: "master", material: false },
+      10990: { tier: "master", material: true },
     };
     if (byAmount[cents]) return byAmount[cents];
   }
@@ -2355,7 +2436,7 @@ async function grantCaktoKit(data, orderId, settings, now) {
   if (!main.user_id) return "sem-conta";
   const user = await get("SELECT * FROM users WHERE id = ?", [main.user_id]);
   if (!user) return "sem-conta";
-  const tier = main.tier || (user.plan_tier === "ultra" ? "ultra" : user.plan_tier === "pro" ? "pro" : null);
+  const tier = main.tier || (PLAN_TIERS.includes(user.plan_tier) ? user.plan_tier : null);
   if (!tier) return "sem-plano";
   // Já aplicado numa tentativa anterior: não registra de novo.
   const prior = await get("SELECT * FROM cakto_orders WHERE order_id = ? AND event_type = 'purchase_approved'", [orderId]);
@@ -2799,6 +2880,8 @@ route("GET", "/api/admin/overview", async (req, res) => {
     totalRevenueCents: confirmed.reduce((sum, p) => sum + p.total_cents, 0),
     proSales: confirmed.filter((p) => p.tier === "pro").length,
     ultraSales: confirmed.filter((p) => p.tier === "ultra").length,
+    megaSales: confirmed.filter((p) => p.tier === "mega").length,
+    masterSales: confirmed.filter((p) => p.tier === "master").length,
     materialSales: confirmed.filter((p) => p.material === 1).length,
     newUsers7d: allUsers.filter((u) => u.created_at >= weekAgo).length,
     supportMessages: Number(supportRow?.n ?? 0),
@@ -2873,7 +2956,8 @@ route("POST", "/api/admin/payments/:id/reject", async (req, res, _body, _query, 
 
 route("POST", "/api/admin/users/:id/activate", async (req, res, body, _query, params) => {
   await requireAdmin(req);
-  const tier = body.tier === "ultra" ? "ultra" : "pro";
+  const tier = String(body.tier ?? "");
+  if (!PLAN_TIERS.includes(tier)) throw httpError(400, "Plano inválido.");
   const now = Date.now();
   // Liberação manual também vale 30 dias, igual à confirmação de pagamento.
   await run(
