@@ -1762,7 +1762,7 @@ async function screenSearch() {
 }
 
 async function leadsScreen({ onlyDiscovered, title }) {
-  const data = await api("/api/companies");
+  const [data, d] = await Promise.all([api("/api/companies"), api("/api/dashboard").catch(() => null)]);
   let companies = data.companies;
   // Cidade da busca mais recente em primeiro (pedido do João): o servidor
   // manda os lugares da última busca que encontrou leads
@@ -1778,8 +1778,17 @@ async function leadsScreen({ onlyDiscovered, title }) {
     c.isLastSearch = !!(lastSearchAt && c.discoveredAt && new Date(c.discoveredAt).getTime() === lastSearchAt);
   });
   if (onlyDiscovered) companies = companies.filter((c) => c.discovered);
-  const cities = [...new Map(companies.map((c) => [`${c.city}|${c.state}`, c])).values()];
-  const segments = [...new Set(companies.map((c) => c.segment))].sort();
+  // Filtros com a lista COMPLETA do catálogo, não só dos leads do usuário
+  // (o filtro Segmento só mostrava os segmentos dos leads que a pessoa já
+  // tinha — Pet Shop e dezenas de outros sumiam). O dashboard já devolve
+  // todos os segmentos e cidades do catálogo; se ele falhar, cai para a
+  // lista dos leads, como antes.
+  const cities = (d && Array.isArray(d.cities) && d.cities.length)
+    ? d.cities.map((c) => ({ city: c.name, state: c.state }))
+    : [...new Map(companies.map((c) => [`${c.city}|${c.state}`, c])).values()];
+  const segments = (d && Array.isArray(d.segments) && d.segments.length)
+    ? d.segments.map((s) => s.name)
+    : [...new Set(companies.map((c) => c.segment))].sort();
   const notice = leadsNotice; leadsNotice = null;
   // Próximo passo explícito (estilo DevLeads): banner "Sua próxima ação"
   // com o primeiro lead da lista e botão direto para gerar a abordagem.
@@ -1912,6 +1921,15 @@ async function screenCrm() {
   // o import não cria linha de lead, então a importada não é "discovered"
   // e não apareceria só com esse filtro — mas ela é lead dele.
   const allLeads = (data.companies || []).filter((c) => c.discovered || !c.isReal);
+  // Filtros iguais aos de Meus leads: Cidade e Segmento com a lista
+  // COMPLETA do dashboard (os 85 segmentos do catálogo), não só dos leads
+  // do usuário; se o dashboard falhar, cai para a lista dos leads.
+  const crmCities = (d && Array.isArray(d.cities) && d.cities.length)
+    ? d.cities.map((c) => ({ city: c.name, state: c.state }))
+    : [...new Map(allLeads.map((c) => [`${c.city}|${c.state}`, c])).values()];
+  const crmSegments = (d && Array.isArray(d.segments) && d.segments.length)
+    ? d.segments.map((s) => s.name)
+    : [...new Set(allLeads.map((c) => c.segment))].sort();
   const sentTotal = d ? d.sentTotal : 0;
   const total = allLeads.length;
   const moved = allLeads.filter((c) => c.status !== "nao_contatado").length;
@@ -1936,6 +1954,18 @@ async function screenCrm() {
         </div>
         <button type="button" class="btn btn-green small" id="crm-add" style="flex:none">Adicionar lead</button>
       </div>
+      <div class="grid2" style="margin-top:12px">
+        <div><label for="crm-city">Cidade</label>
+          <select id="crm-city"><option value="">Todas</option>${crmCities.map((c) => `<option value="${esc(c.city)}|${esc(c.state)}">${esc(c.city)} (${esc(c.state)})</option>`).join("")}</select></div>
+        <div><label for="crm-seg">Segmento</label>
+          <select id="crm-seg"><option value="">Todos</option>${crmSegments.map((s) => `<option value="${esc(s)}">${esc(s)}</option>`).join("")}</select></div>
+        <div><label for="crm-site">Situação do site</label>
+          <select id="crm-site"><option value="">Todas</option><option>sem site</option><option>site fraco</option><option>site próprio</option></select></div>
+        <div><label for="crm-f-status">Status</label>
+          <select id="crm-f-status"><option value="">Todos</option>${CRM_STATUS_ORDER.map((v) => `<option value="${v}">${esc(STATUS_LABELS[v])}</option>`).join("")}</select></div>
+        <div><label for="crm-order">Ordenar</label>
+          <select id="crm-order"><option value="recentes">Mais recentes</option><option value="prioridade">Maior prioridade</option><option value="nome">Nome (A a Z)</option></select></div>
+      </div>
       <div class="chips" style="margin-top:12px">
         <button type="button" class="chip-btn ${crmView === "pipeline" ? "on" : ""}" data-crm-view="pipeline" aria-pressed="${crmView === "pipeline"}">Pipeline</button>
         <button type="button" class="chip-btn ${crmView === "list" ? "on" : ""}" data-crm-view="list" aria-pressed="${crmView === "list"}">Lista</button>
@@ -1944,9 +1974,30 @@ async function screenCrm() {
     <div id="crm-body"></div>`;
   function filtered() {
     const q = crmQuery.trim().toLowerCase();
-    if (!q) return allLeads;
-    return allLeads.filter((c) =>
+    const [city, state] = $("#crm-city").value ? $("#crm-city").value.split("|") : ["", ""];
+    const seg = $("#crm-seg").value;
+    const site = $("#crm-site").value;
+    const st = $("#crm-f-status").value;
+    const order = $("#crm-order").value;
+    let list = allLeads;
+    if (q) list = list.filter((c) =>
       c.name.toLowerCase().includes(q) || (c.segment || "").toLowerCase().includes(q) || c.city.toLowerCase().includes(q));
+    if (city) list = list.filter((c) => c.city === city && c.state === state);
+    if (seg) list = list.filter((c) => c.segment === seg);
+    if (site) list = list.filter((c) => c.siteStatus === site);
+    if (st) list = list.filter((c) => c.status === st);
+    // Ordenação igual à de Meus leads (a cidade da última busca não é
+    // pinada aqui: no kanban cada coluna já separa por etapa).
+    return [...list].sort((a, b) => {
+      if (order === "nome") return a.name.localeCompare(b.name);
+      if (order === "prioridade") {
+        const byPriority = leadPriority(b) - leadPriority(a);
+        if (byPriority !== 0) return byPriority;
+      }
+      const byDate = (b.updatedAt ?? b.discoveredAt ?? "").localeCompare(a.updatedAt ?? a.discoveredAt ?? "");
+      if (byDate !== 0) return byDate;
+      return a.name.localeCompare(b.name);
+    });
   }
   function renderBoard() {
     const list = filtered();
@@ -1956,9 +2007,7 @@ async function screenCrm() {
       return;
     }
     if (crmView === "list") {
-      const sorted = [...list].sort((a, b) =>
-        (b.updatedAt ?? b.discoveredAt ?? "").localeCompare(a.updatedAt ?? a.discoveredAt ?? "") || a.name.localeCompare(b.name));
-      body.innerHTML = sorted.map((c) => `
+      body.innerHTML = list.map((c) => `
         <button type="button" class="crm-row" data-crm-open="${c.id}">
           <span class="crm-row-main"><b>${esc(c.name)}</b><span class="small muted">${esc(c.segment)} · ${esc(c.city)}/${esc(c.state)}</span></span>
           <span class="chip">${esc(STATUS_LABELS[c.status] || c.status)}</span>
@@ -1974,6 +2023,10 @@ async function screenCrm() {
       b.addEventListener("click", () => openCrmDetail(allLeads.find((c) => c.id === Number(b.getAttribute("data-crm-open"))), () => screenCrm())));
   }
   $("#crm-q").addEventListener("input", (e) => { crmQuery = e.target.value; renderBoard(); });
+  ["crm-city", "crm-seg", "crm-site", "crm-f-status", "crm-order"].forEach((id) => {
+    $(`#${id}`).addEventListener("input", renderBoard);
+    $(`#${id}`).addEventListener("change", renderBoard);
+  });
   root().querySelectorAll("[data-crm-view]").forEach((b) =>
     b.addEventListener("click", () => {
       crmView = b.getAttribute("data-crm-view");
