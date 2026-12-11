@@ -40,7 +40,7 @@ a { color: var(--accent); }
 .logo { display: flex; align-items: center; gap: 8px; }
 .logo-center { justify-content: center; margin-bottom: 16px; }
 .logo-badge {
-  background: var(--navy); color: #fff; font-family: "Archivo", system-ui, sans-serif;
+  background: #16181A; border: 1px solid #26292B; color: #fff; font-family: "Archivo", system-ui, sans-serif;
   font-weight: 900; border-radius: 12px; padding: 6px 10px; font-size: 22px; letter-spacing: 1px;
   position: relative;
 }
@@ -214,6 +214,7 @@ label { font-weight: 600; font-size: 14px; }
   background: var(--surface); color: var(--text); border: 2px solid var(--border); margin-top: 12px;
 }
 .plan.on { background: rgba(245,179,1,.12); color: #F5F5F0; border-color: #F5B301; }
+.plan:disabled { opacity: .55; cursor: not-allowed; }
 .plan .price { font-family: "Archivo", system-ui, sans-serif; font-size: 30px; font-weight: 900; display: block; margin-top: 4px; }
 .material-box { border: 1.5px dashed var(--warn); border-radius: 16px; padding: 14px; margin-top: 12px; background: var(--surface); }
 .toast {
