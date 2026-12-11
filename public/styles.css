@@ -657,3 +657,12 @@ code.k { background: var(--bg); border: 1px solid var(--border); border-radius: 
 .sr-leads-filter label { color: #F5F5F0; }
 .sr-leads-filter input[type="text"], .sr-leads-filter select { background: #0A0A0A; color: #F5F5F0; border-color: #26292B; }
 .sr-leads-filter .check-row { color: #F5F5F0; }
+
+/* ---------- gerador de abordagem (playbook) ---------- */
+.modal.ab-modal { background: #16181A; border: 1px solid #26292B; color: #F5F5F0; }
+.ab-label { display: block; color: #F5B301; font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 12px; letter-spacing: 2px; text-transform: uppercase; margin: 14px 0 8px; font-weight: 700; }
+.ab-chips { display: flex; flex-wrap: wrap; gap: 8px; }
+.ab-chips .chip-btn { background: transparent; color: #F5F5F0; border-color: #26292B; }
+.ab-chips .chip-btn.on { background: #F5B301; color: #0A0A0A; border-color: #F5B301; }
+.ab-modal select, .ab-modal textarea { background: #0A0A0A; border-color: #26292B; color: #F5F5F0; }
+.ab-modal textarea { line-height: 1.55; }

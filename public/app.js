@@ -294,8 +294,8 @@ document.querySelectorAll("[data-legal]").forEach((btn) => {
 
 // ---------- modal ----------
 
-function openModal(html) {
-  $("#modal-root").innerHTML = `<div class="modal-back"><div class="modal" role="dialog" aria-modal="true">${html}</div></div>`;
+function openModal(html, cls) {
+  $("#modal-root").innerHTML = `<div class="modal-back"><div class="modal${cls ? ` ${cls}` : ""}" role="dialog" aria-modal="true">${html}</div></div>`;
   $("#modal-root").querySelectorAll("[data-close]").forEach((b) =>
     b.addEventListener("click", closeModal),
   );
@@ -488,6 +488,157 @@ const SITE_CLAIM_SWAPS = [
   },
 ];
 
+// ---------- gerador de abordagem (playbook, estilo DevLeads) ----------
+// O texto é montado com os modelos de mensagem que o usuário já tem: a
+// "dor principal" escolhe o modelo base (pelo título) e os benefícios
+// entram como frases no meio do texto. O fillTemplate já ajusta as frases
+// que afirmam "não tem site" conforme a situação do site do lead. Nenhuma
+// frase promete resultado, preço ou dado que não existe, e nenhum trecho
+// usa o travessão "—".
+const APPROACH_PAINS = [
+  { id: "sem-site", label: "Sem site", titles: ["Primeiro contato (recomendado)", "Primeiro contato (cliente indo para a concorrência)"] },
+  { id: "site-fraco", label: "Site desatualizado ou fraco", titles: ["Primeiro contato (recomendado)", "Primeiro contato (cliente indo para a concorrência)"] },
+  { id: "sem-whatsapp", label: "Sem WhatsApp", titles: ["Proposta completa (com o argumento do nicho)"] },
+  { id: "sem-google", label: "Sem presença no Google", titles: ["Primeiro contato (cliente indo para a concorrência)", "Proposta completa (com o argumento do nicho)"] },
+];
+const APPROACH_BENEFITS = [
+  { id: "site-profissional", label: "Site profissional", line: "Um site profissional passa mais confiança para quem procura vocês no Google." },
+  { id: "pagina-vendas", label: "Página de vendas", line: "Uma página de vendas mostra os serviços de vocês e deixa o cliente pronto para chamar." },
+  { id: "orcamento-whatsapp", label: "Orçamento pelo WhatsApp", line: "Com o botão de WhatsApp no site, o cliente pede orçamento direto por ali, sem precisar ligar." },
+  { id: "aparecer-google", label: "Aparecer no Google", line: "Com o site certo, vocês aparecem no Google quando alguém procura {ramo} em {cidade}." },
+];
+
+function approachParagraphs(body) {
+  return String(body).split(/\n\s*\n/).map((p) => p.trim()).filter(Boolean);
+}
+
+// Monta o texto da abordagem. variant muda a variação: outro modelo base
+// da mesma dor (quando há dois) e, nas ímpares, a ordem dos benefícios e a
+// saudação ("Olá" vira "Oi", como no modelo "Retorno rápido").
+function buildApproachText(templates, company, painId, benefitIds, variant) {
+  const pain = APPROACH_PAINS.find((p) => p.id === painId) || APPROACH_PAINS[0];
+  const baseTitle = pain.titles[variant % pain.titles.length];
+  const base = templates.find((t) => t.title === baseTitle) || templates[0];
+  if (!base) return "";
+  const paras = approachParagraphs(fillTemplate(base.body, company));
+  const benefits = (benefitIds || []).slice(0, 2)
+    .map((id) => APPROACH_BENEFITS.find((b) => b.id === id))
+    .filter(Boolean)
+    .map((b) => fillTemplate(b.line, company));
+  if (benefits.length > 1 && variant % 2 === 1) benefits.reverse();
+  let text;
+  if (paras.length >= 3) {
+    // Saudação + dor + fechamento: os benefícios entram no meio.
+    const mid = benefits.length ? `\n\n${benefits.join(" ")}` : "";
+    text = `${paras[0]}\n\n${paras.slice(1, -1).join("\n\n")}${mid}\n\n${paras[paras.length - 1]}`;
+  } else if (paras.length === 2) {
+    text = benefits.length ? `${paras[0]}\n\n${benefits.join(" ")}\n\n${paras[1]}` : paras.join("\n\n");
+  } else if (paras.length === 1) {
+    text = benefits.length ? `${paras[0]}\n\n${benefits.join(" ")}` : paras[0];
+  } else {
+    text = benefits.join(" ");
+  }
+  if (variant % 2 === 1) text = text.replace(/^Olá, tudo bem\?/, "Oi, tudo bem?");
+  return text;
+}
+
+async function openApproach(company) {
+  if (!company) return;
+  let templates = [];
+  try { templates = (await api("/api/templates")).templates; } catch { /* sem modelos */ }
+  if (!templates.length) { toast("Crie um modelo de mensagem na tela Mensagens para gerar a abordagem."); return; }
+  // A dor já vem sugerida pela situação real do lead: sem site, site
+  // fraco ou, quando ele já tem site, a falta de WhatsApp.
+  const defaultPain = company.siteStatus === "sem site" ? "sem-site"
+    : company.siteStatus === "site fraco" ? "site-fraco" : "sem-whatsapp";
+  let variant = 0;
+  let painId = defaultPain;
+  let benefitIds = [];
+  const isLandline = company.phoneKind === "landline";
+  openModal(`
+    <h2 class="font-display" style="margin-top:0">Construir abordagem</h2>
+    <p class="small muted">${esc(company.name)} · ${esc(company.segment)} · ${esc(company.city)}/${esc(company.state)}</p>
+    <label class="ab-label" for="ab-pain">Dor principal</label>
+    <select id="ab-pain">
+      ${APPROACH_PAINS.map((p) => `<option value="${p.id}" ${p.id === painId ? "selected" : ""}>${esc(p.label)}</option>`).join("")}
+    </select>
+    <p class="ab-label">Benefícios (escolha até 2)</p>
+    <div class="ab-chips">
+      ${APPROACH_BENEFITS.map((b) => `<button type="button" class="chip-btn" data-benefit="${b.id}" aria-pressed="false">${esc(b.label)}</button>`).join("")}
+    </div>
+    <div class="row" style="margin-top:14px">
+      <button type="button" class="btn btn-ghost" data-close>Cancelar</button>
+      <button type="button" class="btn btn-wa" id="ab-generate">Gerar abordagem</button>
+    </div>
+    <div id="ab-result" hidden>
+      <label class="ab-label" for="ab-text">Sua abordagem</label>
+      <textarea id="ab-text" rows="9" maxlength="2000" readonly></textarea>
+      <p id="ab-error" class="error" role="alert" hidden></p>
+      ${isLandline ? `<p class="hint">Telefone fixo — sem WhatsApp. Copie o texto para usar na ligação.</p>` : ""}
+      <div class="row">
+        <button type="button" class="btn btn-ghost" id="ab-copy">Copiar</button>
+        ${isLandline ? "" : `<button type="button" class="btn btn-wa" id="ab-send">Abrir WhatsApp</button>`}
+        <button type="button" class="btn btn-ghost" id="ab-regen">Gerar outra</button>
+      </div>
+    </div>
+  `, "ab-modal");
+  const painSel = $("#ab-pain");
+  painSel.addEventListener("change", () => { painId = painSel.value; });
+  const result = $("#ab-result");
+  const area = $("#ab-text");
+  const errEl = $("#ab-error");
+  const renderText = () => {
+    area.value = buildApproachText(templates, company, painId, benefitIds, variant);
+    result.hidden = false;
+    errEl.hidden = true;
+  };
+  $("#modal-root").querySelectorAll("[data-benefit]").forEach((b) =>
+    b.addEventListener("click", () => {
+      const id = b.getAttribute("data-benefit");
+      if (benefitIds.includes(id)) {
+        benefitIds = benefitIds.filter((x) => x !== id);
+        b.classList.remove("on"); b.setAttribute("aria-pressed", "false");
+      } else if (benefitIds.length < 2) {
+        benefitIds.push(id);
+        b.classList.add("on"); b.setAttribute("aria-pressed", "true");
+      } else {
+        toast("Escolha no máximo 2 benefícios.");
+      }
+    }),
+  );
+  $("#ab-generate").addEventListener("click", () => { variant = 0; renderText(); });
+  $("#ab-regen").addEventListener("click", () => { variant += 1; renderText(); });
+  $("#ab-copy").addEventListener("click", async () => {
+    const text = area.value;
+    try { await navigator.clipboard.writeText(text); toast("Abordagem copiada."); }
+    catch {
+      area.select();
+      try { document.execCommand("copy"); toast("Abordagem copiada."); }
+      catch { toast("Não consegui copiar. Selecione o texto manualmente."); }
+    }
+  });
+  const sendBtn = $("#ab-send");
+  if (sendBtn) sendBtn.addEventListener("click", async () => {
+    // Mesmo fluxo do modal de envio: o bloqueio do teste aparece antes de
+    // qualquer coisa, e o servidor barra com plan_required antes de olhar
+    // o telefone — o número nunca é revelado no teste grátis.
+    let canSend = true;
+    try { canSend = (await api("/api/dashboard")).canSend !== false; } catch { /* o servidor barra na hora do envio */ }
+    if (!canSend) { openSendBlockedModal(); return; }
+    try {
+      const data = await post("/api/send", { companyId: company.id, message: area.value });
+      closeModal();
+      window.open(data.waUrl, "_blank");
+      toast("Envio registrado. O lead virou Contatado.");
+      renderScreen();
+    } catch (e) {
+      if (e.code === "plan_required") { openSendBlockedModal(); return; }
+      errEl.textContent = e.message;
+      errEl.hidden = false;
+    }
+  });
+}
+
 // Pontuação de prioridade do lead (0–100), calculada só com dados reais
 // que já existem no catálogo — nada inventado, nenhuma avaliação externa:
 //   situação do site: sem site +55, site fraco +40, site próprio +20
@@ -543,6 +694,7 @@ function companyCard(c) {
       return "";
     })()}
     <div style="margin-top:10px">${wa}</div>
+    <div style="margin-top:8px"><button type="button" class="btn btn-wa" data-approach="${c.id}">Gerar abordagem</button></div>
     <div class="row" style="margin-top:8px">
       <select data-status="${c.id}" aria-label="Status do lead ${esc(c.name)}">
         ${Object.entries(STATUS_LABELS).map(([v, l]) => `<option value="${v}" ${c.status === v ? "selected" : ""}>${l}</option>`).join("")}
@@ -576,6 +728,9 @@ function bindCompanyCards(companies, refresh) {
   );
   root().querySelectorAll("[data-lock-phone]").forEach((b) =>
     b.addEventListener("click", () => openSendBlockedModal("phone")),
+  );
+  root().querySelectorAll("[data-approach]").forEach((b) =>
+    b.addEventListener("click", () => openApproach(byId.get(Number(b.getAttribute("data-approach"))))),
   );
   root().querySelectorAll("[data-status]").forEach((sel) =>
     sel.addEventListener("change", async () => {
@@ -665,6 +820,7 @@ async function openWhats(company) {
     <p id="wa-error" class="error" role="alert" hidden></p>
     <div class="row">
       <button type="button" class="btn btn-ghost" data-close>Cancelar</button>
+      <button type="button" class="btn btn-wa" id="wa-approach">Gerar abordagem</button>
       <button type="button" class="btn btn-wa" id="wa-send">Abrir o WhatsApp</button>
     </div>
     <p class="hint" style="margin-top:10px">Abre o WhatsApp da empresa com a mensagem pronta. Nada é enviado sozinho: você confere e aperta enviar lá.</p>
@@ -675,6 +831,7 @@ async function openWhats(company) {
     const t = templates.find((x) => String(x.id) === select.value);
     area.value = t ? fillTemplate(t.body, company) : "";
   });
+  $("#wa-approach").addEventListener("click", () => { closeModal(); openApproach(company); });
   $("#wa-send").addEventListener("click", async () => {
     const errEl = $("#wa-error");
     try {
