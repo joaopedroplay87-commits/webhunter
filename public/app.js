@@ -957,7 +957,7 @@ function fmtSoldAt(ms) {
 async function openSaleModal(prefill) {
   prefill = prefill || {};
   let companies = [];
-  try { companies = ((await api("/api/companies")).companies || []).filter((c) => c.discovered); } catch { /* sem lista de leads */ }
+  try { companies = ((await api("/api/companies?onlyDiscovered=1&limit=500")).companies || []).filter((c) => c.discovered); } catch { /* sem lista de leads */ }
   if (prefill.companyId && !companies.some((c) => c.id === prefill.companyId)) {
     companies = [{ id: prefill.companyId, name: prefill.companyName || "Empresa vinculada" }, ...companies];
   }
@@ -1148,23 +1148,13 @@ function renderScreen() {
 }
 
 async function screenHome() {
-  const [d, mine, compData, evo] = await Promise.all([api("/api/dashboard"), api("/api/my-payment-requests"), api("/api/companies").catch(() => null), api("/api/evolution").catch(() => null)]);
+  const [d, mine, compData, evo] = await Promise.all([api("/api/dashboard"), api("/api/my-payment-requests"), api("/api/companies?onlyDiscovered=1&limit=1&sort=recentes&pin=1").catch(() => null), api("/api/evolution").catch(() => null)]);
   dashCache = d;
   renderSidebarPlan();
   // Primeiro lead da lista (mesma ordem da tela Meus leads: cidade da
   // busca mais recente em primeiro, depois o mais novo). Só leads já
-  // revelados contam — a lista crua inclui empresas ainda não reveladas.
-  let firstLead = null;
-  if (compData && Array.isArray(compData.companies)) {
-    const lastSet = new Set(compData.lastSearchPlaces ?? []);
-    const discovered = compData.companies.filter((c) => c.discovered);
-    discovered.sort((a, b) => {
-      const pin = Number(lastSet.has(`${b.city}|${b.state}`)) - Number(lastSet.has(`${a.city}|${a.state}`));
-      if (pin !== 0) return pin;
-      return (b.discoveredAt ?? "").localeCompare(a.discoveredAt ?? "") || a.name.localeCompare(b.name);
-    });
-    firstLead = discovered[0] || null;
-  }
+  // revelados contam — o servidor já devolve só o primeiro, ordenado.
+  const firstLead = compData && Array.isArray(compData.companies) ? compData.companies[0] || null : null;
   const pending = mine.requests.find((r) => r.status === "pendente");
   const rejected = mine.requests.find((r) => r.status === "recusado");
   // Saudação com selo do plano (estilo DevLeads): vira o cabeçalho do
@@ -1796,22 +1786,26 @@ async function screenSearch() {
 }
 
 async function leadsScreen({ onlyDiscovered, title }) {
-  const [data, d] = await Promise.all([api("/api/companies"), api("/api/dashboard").catch(() => null)]);
-  let companies = data.companies;
-  // Cidade da busca mais recente em primeiro (pedido do João): o servidor
-  // manda os lugares da última busca que encontrou leads
-  // (lastSearchPlaces, "Cidade|UF"); os leads desses lugares vêm antes dos
-  // outros, e dentro de cada grupo vale a data de descoberta, mais novo
-  // primeiro. O selo "Última busca" é outra coisa: só os leads descobertos
-  // na busca mais recente carregam o selo (mesmo instante de descoberta,
+  // Lista paginada: a tela busca 50 leads por vez no servidor, com os
+  // filtros e a ordenação aplicados lá (o catálogo inteiro não viaja mais
+  // na resposta). A primeira página já vem com os filtros padrão (Mais
+  // recentes + cidade da última busca em primeiro, pedido do João): o
+  // banner "Sua próxima ação" usa o primeiro lead dela.
+  const [first, d] = await Promise.all([
+    api(`/api/companies?${new URLSearchParams({ ...(onlyDiscovered ? { onlyDiscovered: "1" } : {}), pin: "1", sort: "recentes", page: "1" }).toString()}`).catch(() => null),
+    api("/api/dashboard").catch(() => null),
+  ]);
+  const firstPage = first?.companies ?? [];
+  let lastSearchAt = first?.lastSearchAt ?? null;
+  // O selo "Última busca" é outra coisa: só os leads descobertos na busca
+  // mais recente carregam o selo (mesmo instante de descoberta,
   // lastSearchAt do servidor). Antes, todo lead da cidade ganhava o selo.
-  const lastSearchSet = new Set(data.lastSearchPlaces ?? []);
-  const lastSearchAt = data.lastSearchAt ?? null;
-  companies.forEach((c) => {
-    c.isLastSearchPlace = lastSearchSet.has(`${c.city}|${c.state}`);
-    c.isLastSearch = !!(lastSearchAt && c.discoveredAt && new Date(c.discoveredAt).getTime() === lastSearchAt);
-  });
-  if (onlyDiscovered) companies = companies.filter((c) => c.discovered);
+  const markLastSearch = (list) => {
+    for (const c of list) {
+      c.isLastSearch = !!(lastSearchAt && c.discoveredAt && new Date(c.discoveredAt).getTime() === lastSearchAt);
+    }
+  };
+  markLastSearch(firstPage);
   // Filtros com a lista COMPLETA do catálogo, não só dos leads do usuário
   // (o filtro Segmento só mostrava os segmentos dos leads que a pessoa já
   // tinha — Pet Shop e dezenas de outros sumiam). O dashboard já devolve
@@ -1819,14 +1813,14 @@ async function leadsScreen({ onlyDiscovered, title }) {
   // lista dos leads, como antes.
   const cities = (d && Array.isArray(d.cities) && d.cities.length)
     ? d.cities.map((c) => ({ city: c.name, state: c.state }))
-    : [...new Map(companies.map((c) => [`${c.city}|${c.state}`, c])).values()];
+    : [...new Map(firstPage.map((c) => [`${c.city}|${c.state}`, c])).values()];
   const segments = (d && Array.isArray(d.segments) && d.segments.length)
     ? d.segments.map((s) => s.name)
-    : [...new Set(companies.map((c) => c.segment))].sort();
+    : [...new Set(firstPage.map((c) => c.segment))].sort();
   const notice = leadsNotice; leadsNotice = null;
   // Próximo passo explícito (estilo DevLeads): banner "Sua próxima ação"
   // com o primeiro lead da lista e botão direto para gerar a abordagem.
-  const firstLead = companies[0] || null;
+  const firstLead = firstPage[0] || null;
   const nextAction = firstLead ? `
     <section class="card dv-card">
       <p class="dv-kicker">Sua próxima ação</p>
@@ -1858,57 +1852,90 @@ async function leadsScreen({ onlyDiscovered, title }) {
     </section>
     <p id="lead-count" style="font-weight:700;margin:14px 0 2px"></p>
     <p id="lead-last" class="small muted" style="margin:0 0 10px"></p>
-    <div id="lead-list"></div>`;
-  let shownList = companies;
-  function apply() {
-    const q = $("#lead-q").value.trim().toLowerCase();
-    const [city, state] = $("#lead-city").value ? $("#lead-city").value.split("|") : ["", ""];
-    const seg = $("#lead-seg").value;
-    const site = $("#lead-site").value;
-    const st = $("#lead-status").value;
-    let list = companies;
-    if (q) list = list.filter((c) => c.name.toLowerCase().includes(q) || c.address.toLowerCase().includes(q) || c.segment.toLowerCase().includes(q));
-    if (city) list = list.filter((c) => c.city === city && c.state === state);
-    if (seg) list = list.filter((c) => c.segment === seg);
-    if (site) list = list.filter((c) => c.siteStatus === site);
-    if (st) list = list.filter((c) => c.status === st);
-    if ($("#lead-phone").checked) list = list.filter((c) => c.phone || c.phoneKind);
-    if ($("#lead-fav").checked) list = list.filter((c) => c.favorite);
-    if ($("#lead-mine").checked) list = list.filter((c) => !c.isReal);
-    // A cidade da busca mais recente fica em primeiro, qualquer que seja a
-    // ordenação escolhida (pedido do João); a ordenação vale dentro disso.
-    const order = $("#lead-order").value;
-    list = [...list].sort((a, b) => {
-      const pin = Number(b.isLastSearchPlace) - Number(a.isLastSearchPlace);
-      if (pin !== 0) return pin;
-      if (order === "nome") return a.name.localeCompare(b.name);
-      if (order === "prioridade") {
-        const byPriority = leadPriority(b) - leadPriority(a);
-        if (byPriority !== 0) return byPriority;
-      }
-      const byDate = (b.discoveredAt ?? "").localeCompare(a.discoveredAt ?? "");
-      if (byDate !== 0) return byDate;
-      return a.name.localeCompare(b.name);
-    });
-    shownList = list;
-    $("#lead-count").textContent = `${list.length} empresa(s)`;
+    <div id="lead-list"></div>
+    <button type="button" class="btn btn-ghost" id="lead-more" style="width:100%;margin-top:12px" hidden>Carregar mais</button>`;
+  // Empresas carregadas até agora (todas as páginas buscadas). O total e
+  // a quantidade de páginas vêm do servidor, com os filtros aplicados.
+  let loaded = firstPage;
+  let total = first?.total ?? firstPage.length;
+  let pages = first?.pages ?? 1;
+  let page = 1;
+  let lastSearchCount = first?.lastSearchCount ?? 0;
+  let shownList = loaded;
+  let fetchSeq = 0;
+  // Se a primeira carga falhou, a tela mostra erro (não "nenhum lead"):
+  // lista vazia de verdade e erro de rede não podem parecer a mesma coisa.
+  let loadError = first === null;
+  function renderList() {
+    shownList = loaded;
+    $("#lead-count").textContent = `${total} empresa(s)`;
     // Contador da última busca (no máximo 10 por busca): independe dos
     // filtros acima, é o total revelado na busca mais recente.
-    const lastN = companies.filter((c) => c.isLastSearch).length;
-    $("#lead-last").textContent = lastN > 0 ? `Última busca: ${lastN} de 10 resultados` : "";
-    $("#lead-list").innerHTML = list.length
-      ? list.map(companyCard).join("")
-      : `<section class="card"><p style="margin:0">${onlyDiscovered ? "Você ainda não encontrou nenhum lead. Vá em Buscar leads e revele suas primeiras empresas." : "Nenhuma empresa com esses filtros."}</p></section>`;
-    bindCompanyCards(list, () => leadsScreen({ onlyDiscovered, title }));
+    $("#lead-last").textContent = lastSearchCount > 0 ? `Última busca: ${lastSearchCount} de 10 resultados` : "";
+    $("#lead-list").innerHTML = loadError && loaded.length === 0
+      ? `<section class="card"><p style="margin:0">Não foi possível carregar os leads. Tente de novo.</p></section>`
+      : loaded.length
+        ? loaded.map(companyCard).join("")
+        : `<section class="card"><p style="margin:0">${onlyDiscovered ? "Você ainda não encontrou nenhum lead. Vá em Buscar leads e revele suas primeiras empresas." : "Nenhuma empresa com esses filtros."}</p></section>`;
+    const more = $("#lead-more");
+    if (more) more.hidden = page >= pages;
+    bindCompanyCards(loaded, () => leadsScreen({ onlyDiscovered, title }));
   }
-  ["lead-q", "lead-city", "lead-seg", "lead-site", "lead-status", "lead-order", "lead-phone", "lead-fav", "lead-mine"].forEach((id) => {
-    $(`#${id}`).addEventListener("input", apply);
-    $(`#${id}`).addEventListener("change", apply);
+  async function apply(append = false) {
+    if (!append) page = 1;
+    const seq = ++fetchSeq;
+    const params = new URLSearchParams();
+    if (onlyDiscovered) params.set("onlyDiscovered", "1");
+    // A cidade da busca mais recente fica em primeiro, qualquer que seja a
+    // ordenação escolhida (pedido do João); a ordenação vale dentro disso.
+    params.set("pin", "1");
+    params.set("sort", $("#lead-order").value);
+    params.set("page", String(page));
+    const q = $("#lead-q").value.trim();
+    const [city, state] = $("#lead-city").value ? $("#lead-city").value.split("|") : ["", ""];
+    if (q) params.set("query", q);
+    if (city) { params.set("city", city); params.set("state", state); }
+    if ($("#lead-seg").value) params.set("segment", $("#lead-seg").value);
+    if ($("#lead-site").value) params.set("siteStatus", $("#lead-site").value);
+    if ($("#lead-status").value) params.set("status", $("#lead-status").value);
+    if ($("#lead-phone").checked) params.set("onlyWithPhone", "1");
+    if ($("#lead-fav").checked) params.set("onlyFavorites", "1");
+    if ($("#lead-mine").checked) params.set("onlyMine", "1");
+    const data = await api(`/api/companies?${params.toString()}`).catch(() => null);
+    // Resposta velha (o usuário já mudou o filtro de novo): ignora. Erro
+    // de rede com a lista vazia: mostra o erro, não "nenhum lead".
+    if (seq !== fetchSeq) return;
+    if (!data) {
+      if (loaded.length === 0) { loadError = true; renderList(); }
+      return;
+    }
+    loadError = false;
+    lastSearchAt = data.lastSearchAt ?? lastSearchAt;
+    markLastSearch(data.companies);
+    loaded = append ? [...loaded, ...data.companies] : data.companies;
+    total = data.total;
+    pages = data.pages;
+    lastSearchCount = data.lastSearchCount ?? 0;
+    renderList();
+  }
+  // Busca por texto espera a pessoa parar de digitar (300 ms) para não
+  // disparar uma requisição por letra; os outros filtros buscam na hora.
+  let qTimer = null;
+  $("#lead-q").addEventListener("input", () => {
+    clearTimeout(qTimer);
+    qTimer = setTimeout(() => apply(false), 300);
   });
-  apply();
+  ["lead-city", "lead-seg", "lead-site", "lead-status", "lead-order", "lead-phone", "lead-fav", "lead-mine"].forEach((id) => {
+    $(`#${id}`).addEventListener("change", () => apply(false));
+  });
+  $("#lead-more").addEventListener("click", () => {
+    page += 1;
+    apply(true);
+  });
+  renderList();
   const nextBtn = $("#lead-next-approach");
   if (nextBtn) nextBtn.addEventListener("click", () => {
-    const c = shownList[0] || companies[0];
+    const c = shownList[0] || loaded[0];
     if (c) openApproach(c);
   });
 }
@@ -1950,7 +1977,10 @@ function crmCard(c) {
 }
 
 async function screenCrm() {
-  const [data, d] = await Promise.all([api("/api/companies"), api("/api/dashboard").catch(() => null)]);
+  // O CRM trabalha com os leads do usuário (revelados ou importados), não
+  // com o catálogo inteiro: o servidor devolve no máximo 500 — é o teto
+  // do kanban, e o filtro continua instantâneo no cliente.
+  const [data, d] = await Promise.all([api("/api/companies?onlyLeads=1&limit=500"), api("/api/dashboard").catch(() => null)]);
   // O CRM mostra os leads revelados e as empresas que o usuário importou:
   // o import não cria linha de lead, então a importada não é "discovered"
   // e não apareceria só com esse filtro — mas ela é lead dele.
@@ -1969,7 +1999,7 @@ async function screenCrm() {
   const moved = allLeads.filter((c) => c.status !== "nao_contatado").length;
   const pct = total ? Math.round((moved / total) * 100) : 0;
   root().innerHTML = `
-    <p class="muted small" style="margin-top:0">Pipeline comercial</p>
+    <p class="muted small" style="margin-top:0">Pipeline comercial${(data.total ?? 0) > allLeads.length ? ` · mostrando ${allLeads.length} de ${data.total} leads (os 500 primeiros)` : ""}</p>
     <section class="card">
       <p class="kicker">Ritmo de vendas</p>
       <div class="stat-cards">
@@ -2241,7 +2271,7 @@ async function openCrmDetail(company, refresh) {
 const CONVERSATION_STATUSES = ["contatado", "respondeu", "interessado", "fechado"];
 
 async function screenConversations() {
-  const [companiesData, historyData] = await Promise.all([api("/api/companies"), api("/api/history")]);
+  const [companiesData, historyData] = await Promise.all([api("/api/companies?onlyDiscovered=1&limit=500"), api("/api/history")]);
   const lastByCompany = new Map();
   for (const h of historyData.entries) {
     if (h.companyId && !lastByCompany.has(h.companyId)) lastByCompany.set(h.companyId, h);
