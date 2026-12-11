@@ -691,8 +691,9 @@ code.k { background: var(--bg); border: 1px solid var(--border); border-radius: 
 .lp-top { background: transparent; border-bottom: 0; padding: 12px 16px 0; }
 .lp-top-in { background: rgba(10,10,10,.88); border: 1px solid #26292B; border-radius: 999px; padding: 10px 20px; backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px); box-shadow: 0 8px 24px rgba(0,0,0,.35); }
 
-/* ---- landing: hero maior, com grade sutil ao fundo ---- */
-.lp-hero { background-image: linear-gradient(rgba(255,255,255,.05) 1px, transparent 1px), linear-gradient(90deg, rgba(255,255,255,.05) 1px, transparent 1px), radial-gradient(720px 300px at 50% 0%, rgba(245,179,1,.08), transparent 70%); background-size: 44px 44px, 44px 44px, auto; }
+/* ---- landing: hero maior, sem grade ao fundo (o globo fica sozinho
+   sobre o preto, como no deles; a grade só existe no painel de demo) ---- */
+.lp-hero { background-image: radial-gradient(720px 300px at 50% 0%, rgba(245,179,1,.08), transparent 70%); }
 .lp-hero h1 { font-size: clamp(36px, 6vw, 64px); font-weight: 900; letter-spacing: -0.02em; }
 .lp-hero-kicker { color: #F5B301; font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 13px; letter-spacing: .22em; text-transform: uppercase; font-weight: 700; margin: 0; }
 
@@ -721,10 +722,23 @@ code.k { background: var(--bg); border: 1px solid var(--border); border-radius: 
    preto, contorno dourado #F5B301). Nada de verde-limão nem azul.
    ========================================================================== */
 
-/* ---- hero: o globo fica no fim, só a metade superior visível ---- */
+/* ---- hero: o globo aparece quase inteiro, como no deles (anel
+   luminoso, interior vazio, poucos pontos no topo) ---- */
 .lp-hero { overflow: hidden; }
-.lp-globe { --gs: min(1060px, 150vw); width: var(--gs); height: var(--gs); margin: 44px 0 calc(var(--gs) * -0.52) calc(50% - var(--gs) / 2); pointer-events: none; }
+.lp-globe { --gs: min(1060px, 150vw); width: var(--gs); height: var(--gs); margin: 44px 0 calc(var(--gs) * -0.08) calc(50% - var(--gs) / 2); pointer-events: none; }
 .lp-globe-svg { display: block; width: 100%; height: auto; }
+
+/* ---- landing: sem sobreposição no cabeçalho em pílula ----
+   Entre 641 e 899px os 6 links do menu espremiam logo + botões e
+   embolavam por cima deles. Abaixo de 900px some o menu (só logo +
+   botões); no celular bem estreito some o "Entrar" e fica só logo +
+   "Teste grátis". ---- */
+@media (max-width: 900px) { .lp-nav { display: none; } }
+@media (max-width: 480px) {
+  .lp-enter { display: none; }
+  .lp-top-in { padding: 8px 14px; gap: 10px; }
+  .lp-top-in .logo-name { font-size: 17px; }
+}
 
 /* ---- landing: o cabeçalho flutuante em pílula não cobre a primeira
    linha da seção ao pular para uma âncora ---- */
