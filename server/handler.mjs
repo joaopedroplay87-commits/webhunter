@@ -22,7 +22,9 @@ const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const LOGIN_MAX_FAILURES = 5;
 const LOGIN_LOCK_MS = 15 * 60 * 1000;
 const TRIAL_LEADS = 10;
-const TRIAL_MESSAGES = 10;
+// O teste grátis NÃO tem envios: buscar e achar leads é grátis, mas mandar
+// mensagem no WhatsApp exige plano pago ativo (Pro ou Ultra) — ou ser o
+// administrador. Não existe mais cota de mensagens grátis no teste.
 const PLAN_TOTAL_CENTS = { pro: 1990, ultra: 3490 };
 const MATERIAL_CENTS = 1000;
 
@@ -30,6 +32,7 @@ const MATERIAL_CENTS = 1000;
 // cada busca executada conta 1 no limite do dia (Pro 350, Ultra 700) e cada
 // envio conta 1 no limite de 200 envios por dia, igual para os dois planos.
 // Vencidos os 30 dias, a conta volta ao comportamento do teste grátis.
+// No teste grátis não há envios: mandar mensagem exige plano pago ativo.
 const PLAN_DAYS = 30;
 const PLAN_MS = PLAN_DAYS * 24 * 60 * 60 * 1000;
 const PLAN_SEARCHES_PER_DAY = { pro: 350, ultra: 700 };
@@ -973,6 +976,10 @@ route("GET", "/api/dashboard", async (req, res) => {
     planMaterial: user.plan_material === 1,
     planExpiresAt: info.expiresAt ? new Date(info.expiresAt).toISOString() : null,
     planExpired: info.expired,
+    // Só plano pago ativo (ou o administrador) pode mandar mensagem: o
+    // teste grátis tem 0 envios. A tela usa isto para mostrar o bloqueio
+    // antes mesmo de abrir o formulário do WhatsApp.
+    canSend: info.active || user.is_admin === 1,
     searchesToday,
     searchesRemainingToday: info.active ? Math.max(0, info.searchesPerDay - searchesToday) : -1,
     sendsRemainingToday: info.active ? Math.max(0, info.sendsPerDay - sentToday) : -1,
@@ -981,7 +988,8 @@ route("GET", "/api/dashboard", async (req, res) => {
     discoveredCount: discoveredLeads.length,
     newLeads7d: discoveredLeads.filter((l) => l.discovered_at >= weekAgo).length,
     leadsRemaining: isTrial ? Math.max(0, TRIAL_LEADS - discoveredMobileCount(companies, leadMap)) : -1,
-    messagesRemaining: isTrial ? Math.max(0, TRIAL_MESSAGES - sends.length) : -1,
+    // O teste grátis tem 0 mensagens: o campo fica só por compatibilidade.
+    messagesRemaining: isTrial ? 0 : -1,
     responded: merged.filter((c) => c.status === "respondeu" || c.status === "interessado" || c.status === "fechado").length,
     segments: [...segCounts.entries()].map(([name, count]) => ({ name, count })).sort((a, b) => b.count - a.count),
     cities: [...cityMap.values()].sort((a, b) => a.state.localeCompare(b.state) || a.name.localeCompare(b.name)),
@@ -1264,19 +1272,17 @@ route("POST", "/api/send", async (req, res, body) => {
     throw httpError(400, "Este número é um telefone fixo e não tem WhatsApp. Ligue para a empresa pelo número exibido no cartão.");
   }
   const info = planInfoOf(user);
-  if (info.active) {
-    const sentToday = await sendsTodayCount(user.id);
-    if (sentToday >= PLAN_SENDS_PER_DAY) {
-      throw httpError(
-        400,
-        `Você atingiu o limite de ${PLAN_SENDS_PER_DAY} envios de hoje do plano ${info.tier === "ultra" ? "Ultra" : "Pro"}. O limite renova amanhã.`,
-      );
-    }
-  } else {
-    const sendsRow = await get("SELECT COUNT(*) AS n FROM send_log WHERE user_id = ?", [user.id]);
-    if (Number(sendsRow?.n ?? 0) >= TRIAL_MESSAGES) {
-      throw httpError(400, "Suas 10 mensagens grátis do teste acabaram. Libere o acesso completo com Pix para continuar enviando.");
-    }
+  // Mandar mensagem é só no plano pago (Pro/Ultra) ou para o administrador:
+  // o teste grátis só busca e acha leads, não envia nada (0 envios grátis).
+  if (!info.active && user.is_admin !== 1) {
+    throw httpError(403, "Pra mandar mensagem, assine o Pro ou o Ultra.", "plan_required");
+  }
+  const sentToday = await sendsTodayCount(user.id);
+  if (sentToday >= PLAN_SENDS_PER_DAY) {
+    throw httpError(
+      400,
+      `Você atingiu o limite de ${PLAN_SENDS_PER_DAY} envios de hoje do plano ${info.tier === "ultra" ? "Ultra" : "Pro"}. O limite renova amanhã.`,
+    );
   }
   await run(
     "INSERT INTO send_log (user_id, company_id, company_name, phone, message, created_at) VALUES (?, ?, ?, ?, ?, ?)",
