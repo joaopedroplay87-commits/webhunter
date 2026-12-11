@@ -9,7 +9,7 @@ import { createHash, createHmac, randomBytes, scryptSync, timingSafeEqual } from
 import { readFileSync, existsSync, statSync } from "node:fs";
 import { dirname, join, extname, normalize } from "node:path";
 import { fileURLToPath } from "node:url";
-import { all, get, run, ensureDb, usingPostgres } from "./db.mjs";
+import { all, get, run, ensureDb, usingPostgres, cleanupFakeAccounts } from "./db.mjs";
 import { SITE_PROMPTS } from "./prompts-data.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -996,6 +996,40 @@ function checkPasswordLen(password) {
   }
 }
 
+// ---------- limite de cadastros por IP (contra criação em massa) ----------
+// Em 2026-12-11 um robô criou 48.558 contas em ~1 minuto porque o cadastro
+// não tinha limite nenhum. Agora cada IP pode criar no máximo 5 contas por
+// hora; a 6ª tentativa na mesma hora responde 429. O contador fica no
+// banco (tabela signup_attempts), porque limite em memória não sobrevive
+// entre as invocações serverless da Vercel. Linhas com mais de 1 h são
+// apagadas a cada verificação. O IP vem do X-Forwarded-For (Vercel) ou do
+// endereço da conexão (servidor comum); só a primeira entrada da lista,
+// que é o IP de quem chamou.
+const SIGNUP_MAX_PER_IP_PER_HOUR = 5;
+const SIGNUP_WINDOW_MS = 60 * 60 * 1000;
+
+function clientIp(req) {
+  const forwarded = String(req.headers?.["x-forwarded-for"] ?? "").split(",")[0].trim();
+  if (forwarded) return forwarded.slice(0, 120);
+  const remote = req.socket?.remoteAddress ?? "";
+  return String(remote).slice(0, 120) || "desconhecido";
+}
+
+async function checkSignupRateLimit(req) {
+  const ip = clientIp(req);
+  const now = Date.now();
+  const windowStart = now - SIGNUP_WINDOW_MS;
+  await run("DELETE FROM signup_attempts WHERE created_at < ?", [windowStart]);
+  const row = await get("SELECT COUNT(*) AS n FROM signup_attempts WHERE ip = ? AND created_at >= ?", [
+    ip,
+    windowStart,
+  ]);
+  if (Number(row?.n ?? 0) >= SIGNUP_MAX_PER_IP_PER_HOUR) {
+    throw httpError(429, "Muitas tentativas. Tente de novo em alguns minutos.");
+  }
+  await run("INSERT INTO signup_attempts (ip, created_at) VALUES (?, ?)", [ip, now]);
+}
+
 // ---------- rotas da API ----------
 
 const routes = [];
@@ -1008,6 +1042,7 @@ function route(method, pattern, handler) {
 }
 
 route("POST", "/api/register", async (req, res, body) => {
+  await checkSignupRateLimit(req);
   const name = String(body.name ?? "").trim();
   const email = String(body.email ?? "").trim().toLowerCase();
   const password = String(body.password ?? "");
@@ -3595,6 +3630,9 @@ async function googleCallback(req, res, query) {
         await run("UPDATE users SET google_id = ? WHERE id = ?", [googleId, user.id]);
       } else {
         const name = String(profile.name ?? email.split("@")[0] ?? "Usuário").slice(0, 80);
+        // Cadastro novo pelo Google também conta no limite por IP. O
+        // login de quem já tem conta não passa por aqui, então não trava.
+        await checkSignupRateLimit(req);
         user = await createAccount({ name, email, passwordHash: "", googleId });
       }
     }
@@ -3716,6 +3754,14 @@ function serveStatic(req, res, pathname) {
 export async function handleRequest(req, res) {
   try {
     await ensureDb();
+    // Limpeza do lote de contas falsas de 2026-12-11: um pedaço por
+    // requisição até zerar. Se falhar, só registra e segue — a limpeza
+    // nunca pode derrubar a requisição do usuário.
+    try {
+      await cleanupFakeAccounts();
+    } catch (e) {
+      console.error("[webhunter] limpeza de contas falsas falhou:", e && e.message ? e.message : e);
+    }
     const url = new URL(req.url ?? "/", "http://localhost");
     const pathname = url.pathname;
     if (pathname === "/auth/google") return void (await googleAuth(req, res));
