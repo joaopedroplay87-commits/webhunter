@@ -15,6 +15,13 @@ let segmentParam = "";
 // Aviso de uma busca que terminou sem empresa nova: aparece no topo de
 // Meus leads (um toast de 3 s some rápido demais e o usuário não vê).
 let leadsNotice = null;
+// CRM: visão atual (pipeline em kanban ou lista) e busca por texto.
+let crmView = "pipeline";
+let crmQuery = "";
+// Período escolhido na tela Minhas vendas (Hoje / 7 / 30 / 90 / custom).
+let vendasPeriod = "hoje";
+let vendasFrom = "";
+let vendasTo = "";
 
 const $ = (sel) => document.querySelector(sel);
 const root = () => $("#screen-root");
@@ -86,6 +93,37 @@ function setSession(newToken, newUser) {
   // onboarding antes de entrar no app. Conta que já concluiu (ou pulou)
   // entra direto, como antes.
   if (newUser.onboardingDone === false) showOnboarding(); else showApp();
+  // Login ou cadastro novo: se a pessoa chegou por um link de indicação,
+  // resgata a indicação agora.
+  claimPendingReferral();
+}
+
+// Indique e ganhe: guarda o código do link (?ref=CODIGO) e registra o
+// clique, sem travar a página. O resgate acontece depois do login, em
+// claimPendingReferral().
+function captureReferralLink() {
+  let code = "";
+  try { code = new URLSearchParams(location.search).get("ref") || ""; } catch { code = ""; }
+  code = code.trim();
+  if (!code) return;
+  try { localStorage.setItem("wh_ref", code); } catch { /* sem localStorage, sem resgate */ }
+  fetch("/api/ref-click", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ code }),
+  }).catch(() => {});
+}
+
+// Resgata o link de indicação guardado (se houver). Em caso de sucesso,
+// limpa a chave; em caso de erro, mantém para tentar de novo depois.
+async function claimPendingReferral() {
+  let code = null;
+  try { code = localStorage.getItem("wh_ref"); } catch { code = null; }
+  if (!code) return;
+  try {
+    await post("/api/referral/claim", { code });
+    try { localStorage.removeItem("wh_ref"); } catch { /* ignora */ }
+  } catch { /* mantém a chave para tentar de novo depois */ }
 }
 function logout(callApi = true) {
   if (callApi && token) { post("/api/logout").catch(() => {}); }
@@ -341,6 +379,7 @@ const IC = {
   building: svgIcon('<path d="M4 21V5.5A1.5 1.5 0 0 1 5.5 4h8A1.5 1.5 0 0 1 15 5.5V21"></path><path d="M15 10h3.5A1.5 1.5 0 0 1 20 11.5V21"></path><path d="M2.5 21h19"></path><path d="M7.5 8h1.6M11 8h1.6M7.5 12h1.6M11 12h1.6M7.5 16h1.6M11 16h1.6"></path>'),
   chevrons: svgIcon('<polyline points="7 9 12 4 17 9"></polyline><polyline points="7 15 12 20 17 15"></polyline>'),
   check: svgIcon('<polyline points="20 6 9 17 4 12"></polyline>'),
+  gift: svgIcon('<polyline points="20 12 20 22 4 22 4 12"></polyline><rect x="2" y="7" width="20" height="5"></rect><line x1="12" y1="22" x2="12" y2="7"></line><path d="M12 7H7.5a2.5 2.5 0 0 1 0-5C11 2 12 7 12 7z"></path><path d="M12 7h4.5a2.5 2.5 0 0 0 0-5C13 2 12 7 12 7z"></path>'),
 };
 
 // ---------- navegação ----------
@@ -350,6 +389,9 @@ const MENU = [
     { id: "inicio", label: "Início", icon: IC.home },
     { id: "buscar", label: "Buscar leads", icon: IC.search },
     { id: "leads", label: "Meus leads", icon: IC.users },
+    { id: "crm", label: "CRM", icon: IC.layout },
+    { id: "vendas", label: "Minhas vendas", icon: IC.card },
+    { id: "indicacoes", label: "Indique e ganhe", icon: IC.gift },
     { id: "comousar", label: "Como usar", icon: IC.book },
     { id: "planos", label: "Planos", icon: IC.card },
   ]},
@@ -470,10 +512,12 @@ function showApp() {
 
 const STATUS_LABELS = {
   nao_contatado: "Não contatado",
+  qualificado: "Qualificado",
   contatado: "Contatado",
   respondeu: "Respondeu",
   interessado: "Interessado",
   fechado: "Fechado",
+  perdido: "Perdido",
   descartado: "Descartado",
 };
 
@@ -883,13 +927,216 @@ async function openWhats(company) {
   });
 }
 
+// ---------- Minhas vendas ----------
+
+// Valor digitado em reais no formato brasileiro ("1.234,56" ou "250,00").
+function parseBrlInput(s) {
+  const t = String(s ?? "").trim().replace(/\s/g, "").replace(/\./g, "").replace(",", ".");
+  const n = Number(t);
+  return Number.isFinite(n) ? n : NaN;
+}
+function todayInputValue() {
+  const d = new Date();
+  const p = (n) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+}
+function fmtDayBR(isoDay) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(isoDay ?? ""));
+  return m ? `${m[3]}/${m[2]}/${m[1]}` : "";
+}
+function fmtSoldAt(ms) {
+  const d = new Date(ms);
+  const p = (n) => String(n).padStart(2, "0");
+  return `${p(d.getDate())}/${p(d.getMonth() + 1)}/${d.getFullYear()}`;
+}
+
+// Modal de registro de venda, reutilizável: a tela Minhas vendas abre sem
+// prefill e o detalhe do lead no CRM vai abrir com { companyId, companyName }.
+// A lista de leads é só das empresas já reveladas (com lead criado); venda
+// sem lead também vale (o campo fica vazio). Não depende da tela de vendas.
+async function openSaleModal(prefill) {
+  prefill = prefill || {};
+  let companies = [];
+  try { companies = ((await api("/api/companies")).companies || []).filter((c) => c.discovered); } catch { /* sem lista de leads */ }
+  if (prefill.companyId && !companies.some((c) => c.id === prefill.companyId)) {
+    companies = [{ id: prefill.companyId, name: prefill.companyName || "Empresa vinculada" }, ...companies];
+  }
+  openModal(`
+    <h2 class="font-display" style="margin-top:0">Registrar venda</h2>
+    <p class="small muted">Só o que você vendeu de verdade: nada é preenchido sozinho.</p>
+    <label for="sale-desc">Descrição</label>
+    <input type="text" id="sale-desc" maxlength="200" placeholder="Ex.: Site institucional para a padaria">
+    <label for="sale-value">Valor (R$)</label>
+    <input type="text" id="sale-value" inputmode="decimal" placeholder="Ex.: 1.500,00">
+    <label for="sale-date">Data da venda</label>
+    <input type="date" id="sale-date" value="${todayInputValue()}" max="${todayInputValue()}">
+    <label for="sale-company">Lead vinculado (opcional)</label>
+    <select id="sale-company">
+      <option value="">Nenhum (venda sem lead)</option>
+      ${companies.map((c) => `<option value="${c.id}" ${prefill.companyId === c.id ? "selected" : ""}>${esc(c.name)}${c.city ? ` · ${esc(c.city)}/${esc(c.state || "")}` : ""}</option>`).join("")}
+    </select>
+    <p id="sale-error" class="error" role="alert" hidden></p>
+    <div class="row">
+      <button type="button" class="btn btn-ghost" data-close>Cancelar</button>
+      <button type="button" class="btn btn-green" id="sale-save">Salvar venda</button>
+    </div>
+  `);
+  $("#sale-save").addEventListener("click", async () => {
+    const errEl = $("#sale-error");
+    const description = $("#sale-desc").value.trim();
+    const value = parseBrlInput($("#sale-value").value);
+    const dateStr = $("#sale-date").value;
+    const companyId = $("#sale-company").value ? Number($("#sale-company").value) : null;
+    if (!description) { errEl.textContent = "Escreva a descrição da venda."; errEl.hidden = false; return; }
+    if (!Number.isFinite(value) || value <= 0) { errEl.textContent = "Informe um valor maior que zero."; errEl.hidden = false; return; }
+    if (!dateStr) { errEl.textContent = "Informe a data da venda."; errEl.hidden = false; return; }
+    // Meio-dia local: evita a data virar o dia anterior por fuso horário.
+    const soldAt = new Date(`${dateStr}T12:00:00`).getTime();
+    if (!Number.isFinite(soldAt) || soldAt > Date.now()) { errEl.textContent = "A data da venda não pode ser no futuro."; errEl.hidden = false; return; }
+    try {
+      await post("/api/sales", { description, value, soldAt, companyId });
+      closeModal();
+      toast("Venda registrada.");
+      if (screen === "vendas") renderScreen();
+    } catch (e) {
+      errEl.textContent = e.message;
+      errEl.hidden = false;
+    }
+  });
+}
+
+const VENDAS_PERIODS = [
+  { id: "hoje", label: "Hoje" },
+  { id: "7", label: "7 dias" },
+  { id: "30", label: "30 dias" },
+  { id: "90", label: "90 dias" },
+  { id: "custom", label: "Personalizado" },
+];
+function vendasPeriodLabel() {
+  if (vendasPeriod === "hoje") return "Hoje";
+  if (vendasPeriod === "custom") return vendasFrom && vendasTo ? `${fmtDayBR(vendasFrom)} a ${fmtDayBR(vendasTo)}` : "Personalizado";
+  return `Últimos ${vendasPeriod} dias`;
+}
+
+async function screenVendas() {
+  const params = new URLSearchParams({ period: vendasPeriod });
+  if (vendasPeriod === "custom") { params.set("from", vendasFrom); params.set("to", vendasTo); }
+  const data = await api(`/api/sales?${params.toString()}`);
+  const maxDay = data.byDay.reduce((m, b) => Math.max(m, b.totalCents), 0);
+  const showLabels = data.byDay.length <= 31;
+  root().innerHTML = `
+  <section class="card">
+    <p class="kicker">Minhas vendas</p>
+    <h2 class="font-display">Vendas de sites · ${esc(vendasPeriodLabel())}</h2>
+    <div class="chips" id="vendas-periods" style="margin-top:12px">
+      ${VENDAS_PERIODS.map((p) => `<button type="button" class="chip-btn ${vendasPeriod === p.id ? "on" : ""}" data-period="${p.id}" aria-pressed="${vendasPeriod === p.id}">${esc(p.label)}</button>`).join("")}
+    </div>
+    ${vendasPeriod === "custom" ? `
+    <div class="row" style="margin-top:12px;flex-wrap:wrap">
+      <label for="vendas-from" style="margin:0">De</label>
+      <input type="date" id="vendas-from" value="${esc(vendasFrom)}" style="width:auto">
+      <label for="vendas-to" style="margin:0">Até</label>
+      <input type="date" id="vendas-to" value="${esc(vendasTo)}" style="width:auto">
+      <button type="button" class="btn btn-green" id="vendas-apply" style="width:auto">Aplicar</button>
+    </div>
+    <p id="vendas-error" class="error" role="alert" hidden></p>` : ""}
+    <p class="muted small" style="margin:14px 0 2px">Total recebido</p>
+    <p class="font-display" style="font-size:34px;font-weight:700;margin:0">${brl(data.totalCents / 100)}</p>
+    <p class="muted small" style="margin:4px 0 0">${esc(vendasPeriodLabel())}</p>
+  </section>
+  <section class="card">
+    <p class="kicker">Por dia</p>
+    ${data.byDay.length && maxDay > 0 ? `
+    <div style="display:flex;align-items:flex-end;gap:3px;height:110px;margin-top:10px">
+      ${data.byDay.map((b, i) => `
+        <div style="flex:1;display:flex;flex-direction:column;justify-content:flex-end;align-items:center;min-width:0;height:100%" title="${esc(fmtDayBR(b.day))}: ${brl(b.totalCents / 100)}">
+          <div style="width:100%;max-width:26px;height:${Math.max(b.totalCents > 0 ? 4 : 0, Math.round((b.totalCents / maxDay) * 84))}px;background:#F5B301;border-radius:3px 3px 0 0"></div>
+        </div>`).join("")}
+    </div>
+    <div style="display:flex;gap:3px;margin-top:6px">
+      ${data.byDay.map((b, i) => `<span class="muted" style="flex:1;text-align:center;font-size:10px;white-space:nowrap;overflow:hidden">${(showLabels || i % 7 === 0 || i === data.byDay.length - 1) ? esc(fmtDayBR(b.day).slice(0, 5)) : ""}</span>`).join("")}
+    </div>` : `<p class="muted" style="margin:8px 0 0">Sem vendas neste período para desenhar o gráfico.</p>`}
+  </section>
+  <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:10px">
+    <section class="card"><p class="muted small" style="margin:0">Total no período</p><p class="font-display" style="font-size:22px;font-weight:700;margin:6px 0 0">${brl(data.totalCents / 100)}</p></section>
+    <section class="card"><p class="muted small" style="margin:0">Vendas no período</p><p class="font-display" style="font-size:22px;font-weight:700;margin:6px 0 0">${data.count}</p></section>
+    <section class="card"><p class="muted small" style="margin:0">Ticket médio</p><p class="font-display" style="font-size:22px;font-weight:700;margin:6px 0 0">${brl(data.avgCents / 100)}</p></section>
+  </div>
+  <div class="row" style="margin:4px 0 12px">
+    <button type="button" class="btn btn-green" id="vendas-new">Registrar venda</button>
+    <button type="button" class="btn btn-ghost" id="vendas-csv">Exportar CSV</button>
+  </div>
+  <p class="kicker">Suas vendas</p>
+  ${data.sales.length ? data.sales.map((s) => `
+    <article class="card">
+      <div style="display:flex;justify-content:space-between;gap:12px;align-items:flex-start">
+        <div style="min-width:0">
+          <p class="lead-name">${esc(s.description)}</p>
+          <p class="small muted" style="margin:4px 0">${esc(fmtSoldAt(s.soldAt))}${s.companyName ? ` · ${esc(s.companyName)}` : ""}</p>
+        </div>
+        <p class="font-display" style="font-weight:700;white-space:nowrap;margin:0">${brl(s.valueCents / 100)}</p>
+      </div>
+      <div class="row" style="margin-top:10px">
+        <button type="button" class="btn btn-danger small" data-del-sale="${s.id}">Excluir</button>
+      </div>
+    </article>`).join("") : `<section class="card"><p style="margin:0">Nenhuma venda registrada neste período.</p></section>`}
+  `;
+  root().querySelectorAll("[data-period]").forEach((b) =>
+    b.addEventListener("click", () => {
+      vendasPeriod = b.getAttribute("data-period");
+      if (vendasPeriod === "custom" && !vendasFrom) {
+        const today = todayInputValue();
+        const d = new Date();
+        d.setDate(d.getDate() - 6);
+        const p = (n) => String(n).padStart(2, "0");
+        vendasFrom = `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+        vendasTo = today;
+      }
+      renderScreen();
+    }),
+  );
+  const applyBtn = $("#vendas-apply");
+  if (applyBtn) applyBtn.addEventListener("click", () => {
+    const errEl = $("#vendas-error");
+    const from = $("#vendas-from").value;
+    const to = $("#vendas-to").value;
+    if (!from || !to) { errEl.textContent = "Escolha as duas datas do período."; errEl.hidden = false; return; }
+    if (from > to) { errEl.textContent = "A data inicial precisa ser anterior à data final."; errEl.hidden = false; return; }
+    vendasFrom = from;
+    vendasTo = to;
+    renderScreen();
+  });
+  $("#vendas-new").addEventListener("click", () => openSaleModal());
+  $("#vendas-csv").addEventListener("click", () => {
+    const escCsv = (v) => `"${String(v ?? "").replace(/"/g, '""')}"`;
+    const lines = ["Data;Descrição;Empresa;Valor (R$)"];
+    for (const s of data.sales) {
+      lines.push([fmtSoldAt(s.soldAt), escCsv(s.description), escCsv(s.companyName || ""), (s.valueCents / 100).toFixed(2).replace(".", ",")].join(";"));
+    }
+    const blob = new Blob(["\uFEFF" + lines.join("\r\n")], { type: "text/csv;charset=utf-8" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = `minhas-vendas-${todayInputValue()}.csv`;
+    a.click();
+    URL.revokeObjectURL(a.href);
+  });
+  root().querySelectorAll("[data-del-sale]").forEach((b) =>
+    b.addEventListener("click", async () => {
+      if (!confirm("Excluir esta venda?")) return;
+      try { await api(`/api/sales/${b.getAttribute("data-del-sale")}`, { method: "DELETE" }); renderScreen(); }
+      catch (e) { toast(e.message); }
+    }),
+  );
+}
+
 // ---------- telas ----------
 
 function renderScreen() {
   const el = root();
   el.innerHTML = '<p class="muted">Carregando...</p>';
   const screens = {
-    inicio: screenHome, buscar: screenSearch, leads: screenLeads, conversas: screenConversations,
+    inicio: screenHome, buscar: screenSearch, leads: screenLeads, crm: screenCrm, conversas: screenConversations,
+    vendas: screenVendas, indicacoes: screenIndicacoes,
     historico: screenHistory, mensagens: screenTemplates, prompts: screenPrompts,
     comousar: screenGuide, importar: screenImport, time: screenTeam, conta: screenAccount,
     suporte: screenSupport, feedback: screenFeedback, admin: () => screenAdmin("visao"),
@@ -901,7 +1148,7 @@ function renderScreen() {
 }
 
 async function screenHome() {
-  const [d, mine, compData] = await Promise.all([api("/api/dashboard"), api("/api/my-payment-requests"), api("/api/companies").catch(() => null)]);
+  const [d, mine, compData, evo] = await Promise.all([api("/api/dashboard"), api("/api/my-payment-requests"), api("/api/companies").catch(() => null), api("/api/evolution").catch(() => null)]);
   dashCache = d;
   renderSidebarPlan();
   // Primeiro lead da lista (mesma ordem da tela Meus leads: cidade da
@@ -940,13 +1187,14 @@ async function screenHome() {
       <p class="dv-progress">São 13 prompts prontos para criar sites com IA: escolha o modelo, copie e adapte para o cliente.</p>
       <button type="button" class="btn btn-green" id="home-prompts" style="width:auto">Ver os 13 prompts</button>
     </section>`;
+  const extraLeadsTxt = (d.extraLeads ?? 0) > 0 ? ` Mais <b>+${d.extraLeads}</b> ${d.extraLeads === 1 ? "lead extra" : "leads extras"} do Motor de Evolução.` : "";
   const planCard = d.plan === "active"
     ? `<section class="card"><p class="kicker">Seu plano</p><h2 class="font-display">Plano ${planName(d.planTier)} ativo</h2>
        <p>Seu acesso completo está liberado${d.planMaterial ? ", incluindo o material Como vender sites com IA" : ""}${d.planExpiresAt ? `, válido até <b>${new Date(d.planExpiresAt).toLocaleDateString("pt-BR")}</b>` : ""}.</p>
        <div class="dv-bar"><span style="width:${Math.min(100, Math.round((d.companiesUsed / d.companiesLimit) * 100))}%"></span></div>
-       <p class="dv-usage-sub" style="margin-top:8px">Restam <b>${Math.max(0, d.companiesRemaining)}</b> empresas no seu plano (${d.companiesUsed}/${d.companiesLimit} no mês) e <b>${Math.max(0, d.sendsRemainingToday)}</b> envios hoje.</p></section>`
+       <p class="dv-usage-sub" style="margin-top:8px">Restam <b>${Math.max(0, d.companiesRemaining)}</b> empresas no seu plano (${d.companiesUsed}/${d.companiesLimit} no mês) e <b>${Math.max(0, d.sendsRemainingToday)}</b> envios hoje.${extraLeadsTxt}</p></section>`
     : `<section class="card"><p class="kicker">Seu plano</p><h2 class="font-display">Teste grátis</h2>
-       <p>Restam <b>${Math.max(0, d.leadsRemaining)}</b> leads com WhatsApp no teste grátis. Para ver o número e mandar mensagens, assine um plano.</p>
+       <p>Restam <b>${Math.max(0, d.leadsRemaining)}</b> leads com WhatsApp no teste grátis.${extraLeadsTxt} Para ver o número e mandar mensagens, assine um plano.</p>
        <div class="dv-bar"><span style="width:${Math.min(100, Math.round((d.leadsUsed / d.leadsLimit) * 100))}%"></span></div>
        <button type="button" class="btn btn-green" id="home-pix" style="margin-top:14px">Liberar acesso completo com Pix</button></section>`;
   const paymentCard = pending
@@ -987,6 +1235,26 @@ async function screenHome() {
         </div>
       </div>
     </section>`;
+  // Motor de Evolução (começa expandido): missões do dia que devolvem
+  // capacidade — cada 3 créditos viram 1 lead extra, somando à cota.
+  const evolutionCard = evo ? `
+    <section class="card dv-card">
+      <button type="button" class="dv-evo-toggle" id="evo-toggle" aria-expanded="true">
+        <span><span class="dv-kicker">Motor de Evolução</span><span class="font-display dv-title" style="display:block">Prospecção que devolve capacidade</span></span>
+        <span id="evo-chev" aria-hidden="true">▾</span>
+      </button>
+      <div id="evo-body">
+        <p class="dv-progress">Você tem <b style="color:#F5F5F0">${evo.credits} ${evo.credits === 1 ? "crédito" : "créditos"}</b> e <b style="color:#F5F5F0">${evo.extraLeads} ${evo.extraLeads === 1 ? "lead extra" : "leads extras"}</b>. Cada 3 créditos viram 1 lead extra.</p>
+        ${evo.missions.map((m) => `
+        <div class="dv-usage-row">
+          <div class="dv-usage-head"><span class="dv-usage-label">${esc(m.title)}</span><span class="dv-usage-value">${m.progress}/${m.target} · +${m.reward} créditos</span></div>
+          <div class="dv-bar"><span style="width:${Math.min(100, Math.round((m.progress / m.target) * 100))}%"></span></div>
+          <p class="dv-usage-sub">${esc(m.hint)}${m.done ? " · Concluída hoje" : ""}${m.done && m.blocked === "month" ? " · Limite mensal atingido, sem créditos desta vez" : ""}${m.done && m.blocked === "day" ? " · Limite do dia atingido, sem créditos desta vez" : ""}</p>
+        </div>`).join("")}
+        <p class="dv-usage-sub" style="margin-top:10px">Limites: ${evo.creditsToday}/${evo.creditsTodayLimit} créditos hoje · ${evo.creditsMonth}/${evo.creditsMonthLimit} créditos no mês.</p>
+        <p class="dv-usage-sub">${evo.feedbackBonusGranted ? "Bônus de feedback liberado: +10 leads extras." : "Bônus de feedback: mande um feedback com 20 ou mais caracteres e ganhe +10 leads extras, uma única vez."}</p>
+      </div>
+    </section>` : "";
   // Faixa "Sua abordagem está pronta": só quando há lead E a abordagem
   // já está pronta (passo 2). O botão abre o modal de abordagem dele de
   // verdade — o modal respeita o bloqueio do teste (sem número, sem envio).
@@ -997,9 +1265,7 @@ async function screenHome() {
     </div>` : "";
   // Banner "Pipeline em movimento" (estilo DevLeads): grade fina ao fundo
   // (remete à malha de mapa — é isso que dá a sensação de "mundo" no
-  // painel deles) + coluna "O que muda agora". O botão vai para Meus
-  // leads por enquanto — o CRM em kanban ainda não existe, não há link
-  // morto.
+  // painel deles) + coluna "O que muda agora". O botão abre o CRM.
   const pipelineCard = `
     <section class="card dv-card dv-pipeline">
       <div class="dv-pipe-grid">
@@ -1078,6 +1344,7 @@ async function screenHome() {
     ${planCard}
     ${paymentCard}
     ${checklistCard}
+    ${evolutionCard}
     ${approachStrip}
     ${pipelineCard}
     ${nextActionCard}
@@ -1116,8 +1383,18 @@ async function screenHome() {
   if (dvStep2Link) dvStep2Link.addEventListener("click", () => go("leads"));
   const dvStep3Link = $("#dv-step-3-link");
   if (dvStep3Link) dvStep3Link.addEventListener("click", () => go("leads"));
+  const evoToggle = $("#evo-toggle");
+  if (evoToggle) evoToggle.addEventListener("click", () => {
+    const body = $("#evo-body");
+    const chev = $("#evo-chev");
+    if (!body) return;
+    const open = body.hidden;
+    body.hidden = !open;
+    evoToggle.setAttribute("aria-expanded", String(open));
+    if (chev) chev.textContent = open ? "▾" : "▸";
+  });
   const homePipeline = $("#home-pipeline");
-  if (homePipeline) homePipeline.addEventListener("click", () => go("leads"));
+  if (homePipeline) homePipeline.addEventListener("click", () => go("crm"));
   const homeResume = $("#home-resume");
   if (homeResume) homeResume.addEventListener("click", () => go(resume.target));
   const homeApproachNow = $("#home-approach-now");
@@ -1168,15 +1445,18 @@ async function screenSearch() {
   // pago, de empresas reveladas no mês. O servidor continua barrando por segurança.
   const trialExhausted = d.plan === "trial" && d.leadsRemaining <= 0;
   const paidExhausted = d.plan === "active" && d.companiesRemaining <= 0;
-  const searchDisabled = trialExhausted || paidExhausted;
+  // Leads extras do Motor de Evolução também liberam a busca (o servidor
+  // já aceita; antes a tela bloqueava o botão mesmo com extras sobrando).
+  const searchDisabled = (trialExhausted || paidExhausted) && (d.extraLeads ?? 0) <= 0;
   const exhaustedHint = trialExhausted
     ? "Seus 10 leads do teste grátis já foram revelados. Libere o acesso completo com Pix para continuar buscando."
     : paidExhausted
       ? `Você usou as ${d.companiesLimit} empresas do seu plano ${planName(d.planTier)}. ${PLAN_NEXT[d.planTier] ? `Renove ou suba para o ${PLAN_NEXT[d.planTier]}.` : "Renove para continuar buscando."}`
       : "";
+  const extraLeadsTxt = (d.extraLeads ?? 0) > 0 ? ` Mais <b>+${d.extraLeads}</b> ${d.extraLeads === 1 ? "lead extra" : "leads extras"} do Motor de Evolução.` : "";
   const remainingLine = d.plan === "active"
-    ? `Restam <b>${Math.max(0, d.companiesRemaining)}</b> empresas no seu plano (${d.companiesUsed}/${d.companiesLimit} no mês). A busca revela empresas reais do catálogo que você ainda não encontrou.`
-    : `Restam <b>${Math.max(0, d.leadsRemaining)}</b> leads no teste grátis. A busca revela empresas reais do catálogo que você ainda não encontrou.`;
+    ? `Restam <b>${Math.max(0, d.companiesRemaining)}</b> empresas no seu plano (${d.companiesUsed}/${d.companiesLimit} no mês).${extraLeadsTxt} A busca revela empresas reais do catálogo que você ainda não encontrou.`
+    : `Restam <b>${Math.max(0, d.leadsRemaining)}</b> leads no teste grátis.${extraLeadsTxt} A busca revela empresas reais do catálogo que você ainda não encontrou.`;
   // Seletores de Estado e Cidade: "" no estado = Brasil todo; cidade nula =
   // todas as cidades (do estado escolhido ou do Brasil todo).
   let selState = "";
@@ -1591,6 +1871,282 @@ async function leadsScreen({ onlyDiscovered, title }) {
 }
 
 function screenLeads() { return leadsScreen({ onlyDiscovered: true, title: "Meus leads" }); }
+
+// ---------- Meu CRM (pipeline em kanban) ----------
+// 6 etapas fixas (sem "Configurar etapas" e sem vários CRMs): Novo lead,
+// Qualificado, Primeiro contato, Respondeu, Fechado, Perdido. "Interessado"
+// continua existindo como status e aparece na coluna Respondeu, com o selo
+// exato preservado. A mudança de etapa é só pelo painel de detalhe: sem
+// drag-and-drop nesta versão.
+const CRM_STAGES = [
+  { id: "novo", label: "Novo lead", statuses: ["nao_contatado"] },
+  { id: "qualificado", label: "Qualificado", statuses: ["qualificado"] },
+  { id: "contato", label: "Primeiro contato", statuses: ["contatado"] },
+  { id: "respondeu", label: "Respondeu", statuses: ["respondeu", "interessado"] },
+  { id: "fechado", label: "Fechado", statuses: ["fechado"] },
+  { id: "perdido", label: "Perdido", statuses: ["perdido"] },
+];
+// Ordem dos 7 status no select do painel de detalhe.
+const CRM_STATUS_ORDER = ["nao_contatado", "qualificado", "contatado", "respondeu", "interessado", "fechado", "perdido"];
+
+function crmCard(c) {
+  // O selo de status só aparece quando ele difere do nome da coluna: o
+  // único caso é "Interessado" dentro da coluna Respondeu, e o selo fica
+  // com o texto exato. Nas outras colunas o nome da coluna já diz a etapa.
+  return `
+  <button type="button" class="crm-card" data-crm-open="${c.id}">
+    <span class="lead-name">${esc(c.name)}</span>
+    <span class="small muted" style="display:block;margin-top:2px">${esc(c.segment)} · ${esc(c.city)}/${esc(c.state)}</span>
+    <span style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px">
+      <span class="chip lead-priority"><b>${leadPriority(c)}</b> Prioridade</span>
+      ${c.status === "interessado" ? `<span class="chip">${esc(STATUS_LABELS[c.status])}</span>` : ""}
+      ${c.favorite ? '<span class="chip green">★ Favorito</span>' : ""}
+    </span>
+    ${c.nextContact ? `<span class="small" style="display:block;margin-top:6px">Próximo contato: ${esc(new Date(c.nextContact).toLocaleDateString("pt-BR"))}</span>` : ""}
+  </button>`;
+}
+
+async function screenCrm() {
+  const [data, d] = await Promise.all([api("/api/companies"), api("/api/dashboard").catch(() => null)]);
+  // O CRM mostra os leads revelados e as empresas que o usuário importou:
+  // o import não cria linha de lead, então a importada não é "discovered"
+  // e não apareceria só com esse filtro — mas ela é lead dele.
+  const allLeads = (data.companies || []).filter((c) => c.discovered || !c.isReal);
+  const sentTotal = d ? d.sentTotal : 0;
+  const total = allLeads.length;
+  const moved = allLeads.filter((c) => c.status !== "nao_contatado").length;
+  const pct = total ? Math.round((moved / total) * 100) : 0;
+  root().innerHTML = `
+    <p class="muted small" style="margin-top:0">Pipeline comercial</p>
+    <section class="card">
+      <p class="kicker">Ritmo de vendas</p>
+      <div class="stat-cards">
+        <div class="stat-card"><div class="stat-label">${IC.users} Leads salvos</div><div class="stat-num">${total}</div></div>
+        <div class="stat-card"><div class="stat-label">${IC.mail} Enviados</div><div class="stat-num">${sentTotal}</div></div>
+        <div class="stat-card"><div class="stat-label">${IC.check} Saíram de Novo lead</div><div class="stat-num">${pct}%</div></div>
+      </div>
+      <div class="dv-bar"><span style="width:${pct}%"></span></div>
+      <p class="dv-usage-sub" style="margin-top:8px">${moved} de ${total} ${total === 1 ? "lead já saiu" : "leads já saíram"} da etapa Novo lead.</p>
+    </section>
+    <section class="card">
+      <div class="row" style="align-items:flex-end">
+        <div style="flex:1;min-width:200px">
+          <label for="crm-q">Buscar lead</label>
+          <input type="text" id="crm-q" maxlength="120" placeholder="Nome, segmento ou cidade" value="${esc(crmQuery)}">
+        </div>
+        <button type="button" class="btn btn-green small" id="crm-add" style="flex:none">Adicionar lead</button>
+      </div>
+      <div class="chips" style="margin-top:12px">
+        <button type="button" class="chip-btn ${crmView === "pipeline" ? "on" : ""}" data-crm-view="pipeline" aria-pressed="${crmView === "pipeline"}">Pipeline</button>
+        <button type="button" class="chip-btn ${crmView === "list" ? "on" : ""}" data-crm-view="list" aria-pressed="${crmView === "list"}">Lista</button>
+      </div>
+    </section>
+    <div id="crm-body"></div>`;
+  function filtered() {
+    const q = crmQuery.trim().toLowerCase();
+    if (!q) return allLeads;
+    return allLeads.filter((c) =>
+      c.name.toLowerCase().includes(q) || (c.segment || "").toLowerCase().includes(q) || c.city.toLowerCase().includes(q));
+  }
+  function renderBoard() {
+    const list = filtered();
+    const body = $("#crm-body");
+    if (!list.length) {
+      body.innerHTML = `<section class="card"><p style="margin:0">${total === 0 ? "Você ainda não tem leads no CRM. Busque empresas ou adicione um lead." : "Nenhum lead com essa busca."}</p></section>`;
+      return;
+    }
+    if (crmView === "list") {
+      const sorted = [...list].sort((a, b) =>
+        (b.updatedAt ?? b.discoveredAt ?? "").localeCompare(a.updatedAt ?? a.discoveredAt ?? "") || a.name.localeCompare(b.name));
+      body.innerHTML = sorted.map((c) => `
+        <button type="button" class="crm-row" data-crm-open="${c.id}">
+          <span class="crm-row-main"><b>${esc(c.name)}</b><span class="small muted">${esc(c.segment)} · ${esc(c.city)}/${esc(c.state)}</span></span>
+          <span class="chip">${esc(STATUS_LABELS[c.status] || c.status)}</span>
+          ${c.nextContact ? `<span class="small">Próximo contato: ${esc(new Date(c.nextContact).toLocaleDateString("pt-BR"))}</span>` : ""}
+        </button>`).join("");
+    } else {
+      body.innerHTML = `<div class="crm-board">${CRM_STAGES.map((st) => {
+        const cards = list.filter((c) => st.statuses.includes(c.status));
+        return `<section class="crm-col"><h3 class="font-display">${esc(st.label)}</h3><p class="small muted" style="margin:0 0 4px">${cards.length} ${cards.length === 1 ? "lead" : "leads"}</p>${cards.map(crmCard).join("")}</section>`;
+      }).join("")}</div>`;
+    }
+    body.querySelectorAll("[data-crm-open]").forEach((b) =>
+      b.addEventListener("click", () => openCrmDetail(allLeads.find((c) => c.id === Number(b.getAttribute("data-crm-open"))), () => screenCrm())));
+  }
+  $("#crm-q").addEventListener("input", (e) => { crmQuery = e.target.value; renderBoard(); });
+  root().querySelectorAll("[data-crm-view]").forEach((b) =>
+    b.addEventListener("click", () => {
+      crmView = b.getAttribute("data-crm-view");
+      root().querySelectorAll("[data-crm-view]").forEach((x) => {
+        const on = x.getAttribute("data-crm-view") === crmView;
+        x.classList.toggle("on", on);
+        x.setAttribute("aria-pressed", String(on));
+      });
+      renderBoard();
+    }));
+  $("#crm-add").addEventListener("click", () => openCrmAddLead(() => screenCrm()));
+  renderBoard();
+}
+
+// Modal "Adicionar lead": nome, segmento, cidade, estado e telefone
+// opcional. Usa o POST /api/import no formato dele; a empresa importada
+// fica só na conta do usuário e já aparece no CRM.
+function openCrmAddLead(refresh) {
+  openModal(`
+    <h2 class="font-display" style="margin-top:0">Adicionar lead</h2>
+    <p class="small muted">A empresa entra no seu CRM e fica só na sua conta.</p>
+    <label for="crm-new-name">Nome da empresa</label>
+    <input type="text" id="crm-new-name" maxlength="160" placeholder="Ex.: Padaria do Zé">
+    <label for="crm-new-segment">Segmento</label>
+    <input type="text" id="crm-new-segment" maxlength="80" placeholder="Ex.: Padaria">
+    <div class="grid2">
+      <div><label for="crm-new-city">Cidade</label><input type="text" id="crm-new-city" maxlength="80" placeholder="Ex.: Belo Horizonte"></div>
+      <div><label for="crm-new-state">Estado (UF)</label><input type="text" id="crm-new-state" maxlength="2" placeholder="MG"></div>
+    </div>
+    <label for="crm-new-phone">Telefone (opcional)</label>
+    <input type="tel" id="crm-new-phone" placeholder="31 99999-9999">
+    <p id="crm-new-error" class="error" role="alert" hidden></p>
+    <div class="row">
+      <button type="button" class="btn btn-ghost" data-close>Cancelar</button>
+      <button type="button" class="btn btn-green" id="crm-new-save">Adicionar</button>
+    </div>
+  `);
+  $("#crm-new-save").addEventListener("click", async () => {
+    const errEl = $("#crm-new-error");
+    const name = $("#crm-new-name").value.trim();
+    if (!name) { errEl.textContent = "Escreva o nome da empresa."; errEl.hidden = false; return; }
+    try {
+      await post("/api/import", { rows: [{
+        name,
+        segment: $("#crm-new-segment").value.trim(),
+        city: $("#crm-new-city").value.trim(),
+        state: $("#crm-new-state").value.trim().toUpperCase(),
+        phone: $("#crm-new-phone").value.trim(),
+      }] });
+      closeModal();
+      toast("Lead adicionado ao CRM.");
+      if (refresh) refresh();
+    } catch (e) {
+      errEl.textContent = e.message;
+      errEl.hidden = false;
+    }
+  });
+}
+
+// Painel de detalhe do lead: modal lateral no PC, modal comum no celular.
+// O telefone nunca aparece no teste grátis: o servidor tira o número da
+// resposta e o painel mostra o cadeado, igual ao cartão do lead.
+async function openCrmDetail(company, refresh) {
+  if (!company) return;
+  const phoneBlock = company.phoneKind === "mobile"
+    ? company.phone
+      ? `<p class="small" style="margin:6px 0">Telefone: <b>${esc(fmtPhone(company.phone))}</b> · <span class="muted">celular (provável WhatsApp)</span></p><button type="button" class="btn btn-wa" id="crm-wa">Chamar no WhatsApp</button>`
+      : `<button type="button" class="btn btn-ghost" id="crm-lock-phone">Ver número — só no plano pago</button>`
+    : company.phoneKind === "landline"
+      ? company.phone
+        ? `<p class="small" style="margin:6px 0">Telefone fixo — sem WhatsApp · <a href="tel:+${esc(String(company.phone).replace(/\D/g, ""))}">Ligar ${esc(fmtPhone(company.phone))}</a></p>`
+        : `<p class="small" style="margin:6px 0">Telefone fixo — sem WhatsApp.</p>`
+      : `<p class="small muted" style="margin:6px 0">Sem telefone cadastrado.</p>`;
+  const siteBlock = (() => {
+    const w = typeof company.website === "string" ? company.website.trim() : "";
+    if (/^https?:\/\//i.test(w)) return `<p class="small" style="margin:2px 0">Site atual: <a href="${esc(w)}" target="_blank" rel="noopener">${esc(w)}</a></p>`;
+    if (company.siteStatus === "sem site") return `<p class="small" style="margin:2px 0">Site atual: sem site</p>`;
+    return "";
+  })();
+  openModal(`
+    <h2 class="font-display" style="margin-top:0">${esc(company.name)}</h2>
+    <p class="small muted" style="margin:4px 0">${esc(company.segment)} · ${esc(company.city)}/${esc(company.state)}</p>
+    <p class="small" style="margin:2px 0">${esc(company.address)}</p>
+    ${siteBlock}
+    <div style="margin:8px 0">${phoneBlock}</div>
+    <p style="margin:10px 0 4px"><span class="chip lead-priority"><b>${leadPriority(company)}</b> Prioridade</span> <span class="chip">${esc(STATUS_LABELS[company.status] || company.status)}</span>${company.favorite ? ' <span class="chip green">★ Favorito</span>' : ""}</p>
+    <label for="crm-status">Etapa do pipeline</label>
+    <select id="crm-status">
+      ${CRM_STATUS_ORDER.map((v) => `<option value="${v}" ${company.status === v ? "selected" : ""}>${esc(STATUS_LABELS[v])}</option>`).join("")}
+    </select>
+    <label for="crm-notes">Observação</label>
+    <textarea id="crm-notes" rows="3" maxlength="1000" placeholder="Ex.: pediu retorno na sexta">${esc(company.notes)}</textarea>
+    <label for="crm-next">Próximo contato</label>
+    <input type="date" id="crm-next" value="${company.nextContact ? esc(company.nextContact.slice(0, 10)) : ""}">
+    <div class="row">
+      <button type="button" class="btn btn-navy small" id="crm-save">Salvar</button>
+      <button type="button" class="btn btn-ghost small" id="crm-fav">${company.favorite ? "Tirar dos favoritos" : "Marcar favorito"}</button>
+    </div>
+    <div class="row" style="margin-top:8px">
+      <button type="button" class="btn btn-wa small" id="crm-approach">Gerar abordagem</button>
+      <button type="button" class="btn btn-green small" id="crm-sale">Registrar venda</button>
+    </div>
+    <div class="row" style="margin-top:8px">
+      <button type="button" class="btn btn-danger small" id="crm-del">Excluir lead</button>
+    </div>
+    <h3 class="font-display" style="margin:18px 0 8px;font-size:17px">Atividades</h3>
+    <div id="crm-activities"><p class="small muted">Carregando...</p></div>
+    <div class="row" style="margin-top:14px"><button type="button" class="btn btn-ghost" data-close>Fechar</button></div>
+  `, "crm-side");
+  $("#modal-root .modal-back").classList.add("crm-side-back");
+  const waBtn = $("#crm-wa");
+  if (waBtn) waBtn.addEventListener("click", () => openWhats(company));
+  const lockBtn = $("#crm-lock-phone");
+  if (lockBtn) lockBtn.addEventListener("click", () => openSendBlockedModal("phone"));
+  // A etapa muda na hora: o select salva sozinho e o quadro atrás do
+  // painel já se atualiza (o painel continua aberto).
+  $("#crm-status").addEventListener("change", async (e) => {
+    try {
+      await post(`/api/leads/${company.id}`, { status: e.target.value });
+      company.status = e.target.value;
+      toast("Status atualizado.");
+      if (refresh) refresh();
+      loadActivities();
+    } catch (err) { toast(err.message); e.target.value = company.status; }
+  });
+  // Observação e próximo contato salvam juntos. Meio-dia local: evita a
+  // data virar o dia anterior por fuso horário (igual ao modal de venda).
+  $("#crm-save").addEventListener("click", async () => {
+    const dateStr = $("#crm-next").value;
+    const nextContact = dateStr ? new Date(`${dateStr}T12:00:00`).getTime() : null;
+    try {
+      await post(`/api/leads/${company.id}`, { notes: $("#crm-notes").value, nextContact });
+      company.notes = $("#crm-notes").value;
+      company.nextContact = nextContact ? new Date(nextContact).toISOString() : null;
+      toast("Lead atualizado.");
+      if (refresh) refresh();
+    } catch (err) { toast(err.message); }
+  });
+  $("#crm-fav").addEventListener("click", async () => {
+    try {
+      await post(`/api/leads/${company.id}`, { favorite: !company.favorite });
+      company.favorite = !company.favorite;
+      $("#crm-fav").textContent = company.favorite ? "Tirar dos favoritos" : "Marcar favorito";
+      if (refresh) refresh();
+    } catch (err) { toast(err.message); }
+  });
+  $("#crm-approach").addEventListener("click", () => { closeModal(); openApproach(company); });
+  $("#crm-sale").addEventListener("click", () => { closeModal(); openSaleModal({ companyId: company.id, companyName: company.name }); });
+  const delBtn = $("#crm-del");
+  delBtn.addEventListener("click", async () => {
+    if (delBtn.dataset.confirm2 !== "1") { delBtn.dataset.confirm2 = "1"; delBtn.textContent = "Tem certeza? Toque de novo para excluir"; return; }
+    try {
+      await api(`/api/leads/${company.id}`, { method: "DELETE" });
+      closeModal();
+      toast("Lead excluído.");
+      if (refresh) refresh();
+    } catch (err) { toast(err.message); }
+  });
+  async function loadActivities() {
+    const box = $("#crm-activities");
+    if (!box) return;
+    try {
+      const data = await api(`/api/leads/${company.id}/activity`);
+      box.innerHTML = data.activities.length
+        ? data.activities.map((a) => `<p class="small" style="margin:6px 0"><b>${esc(a.text)}</b> · <span class="muted">${esc(fmtDate(a.at))}</span></p>`).join("")
+        : `<p class="small muted">Nenhuma atividade ainda.</p>`;
+    } catch {
+      box.innerHTML = `<p class="small muted">Não foi possível carregar as atividades.</p>`;
+    }
+  }
+  loadActivities();
+}
+
 // Conversas de verdade: só os leads que o usuário encontrou e que já estão
 // em andamento (contatado, respondeu, interessado ou fechado), com o último
 // envio de cada um. Não é o catálogo inteiro: empresa sem contato não é
@@ -2331,6 +2887,75 @@ async function screenFeedback() {
   });
 }
 
+// ---------- Indique e ganhe ----------
+// Recompensa: 100 leads por indicação, e só quando o indicado confirma o
+// pagamento de um plano. São leads, não dias de plano: somam à cota de
+// busca, no teste grátis ou no plano pago.
+async function screenIndicacoes() {
+  const d = await api("/api/referral");
+  const link = `${location.origin}/?ref=${d.code}`;
+  const shareText = `Ache empresas sem site no Brasil e venda sites pra elas. Testa o WebHunter grátis: ${link}`;
+  const statusLabel = (s) => (s === "pago" ? "Pago" : "Cadastrado");
+  root().innerHTML = `
+    <section class="card">
+      <p class="kicker">Indique e ganhe</p>
+      <h2 class="font-display">Convide. Eles crescem. Você ganha.</h2>
+      <p>Cada amigo que <b>assinar um plano pago</b> pelo seu link dá <b>100 leads</b> para você. São leads, não dias de plano: eles somam à sua cota de busca.</p>
+      <p><span class="dv-seal">Recompensa por pagamento confirmado</span></p>
+      <p class="small muted" style="margin-bottom:0">O bônus só cai quando o pagamento do indicado é confirmado. Só criar a conta não gera bônus.</p>
+    </section>
+    <section class="card">
+      <h3 class="font-display">Seu link exclusivo</h3>
+      <p class="small" style="word-break:break-all"><code>${esc(link)}</code></p>
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <button type="button" class="btn btn-green" id="ref-copy">Copiar link</button>
+        <button type="button" class="btn btn-wa" id="ref-share">Compartilhar no WhatsApp</button>
+      </div>
+      <p id="ref-msg" class="small" role="status"></p>
+    </section>
+    <section class="card">
+      <h3 class="font-display">Seus números</h3>
+      <div class="stat-cards">
+        <div class="stat-card"><div class="stat-label">Cliques no link</div><div class="stat-num">${d.clicks}</div></div>
+        <div class="stat-card"><div class="stat-label">Cadastros</div><div class="stat-num">${d.signups}</div></div>
+        <div class="stat-card"><div class="stat-label">Assinaturas pagas</div><div class="stat-num">${d.paidCount}</div></div>
+      </div>
+      <p class="small muted" style="margin-bottom:0">Você já ganhou <b>${d.leadsEarned} leads</b> com indicações.</p>
+    </section>
+    <section class="card">
+      <h3 class="font-display">Seus indicados</h3>
+      ${d.referrals.length
+        ? `<ul class="small" style="margin:0;padding-left:18px">${d.referrals.map((r) => `<li><b>${esc(r.name)}</b> <span class="muted small">${new Date(r.createdAt).toLocaleDateString("pt-BR")}</span> <span class="dv-seal">${statusLabel(r.status)}</span></li>`).join("")}</ul>`
+        : `<p class="muted" style="margin-bottom:0">Ninguém usou seu link ainda. Compartilhe e volte aqui para acompanhar.</p>`}
+    </section>
+    <section class="card">
+      <h3 class="font-display">Como funciona</h3>
+      <ol style="margin-bottom:0">
+        <li><b>Compartilhe o link</b> com quem vende sites ou quer começar a vender.</li>
+        <li><b>Seu amigo cria a conta e assina um plano</b> pago pelo seu link.</li>
+        <li><b>Você ganha 100 leads</b> quando o pagamento dele é confirmado.</li>
+      </ol>
+    </section>`;
+  $("#ref-copy").addEventListener("click", async () => {
+    const msg = $("#ref-msg");
+    try {
+      await navigator.clipboard.writeText(link);
+      msg.innerHTML = '<span class="ok-msg">Link copiado.</span>';
+    } catch {
+      const input = document.createElement("input");
+      input.value = link;
+      document.body.appendChild(input);
+      input.select();
+      try { document.execCommand("copy"); msg.innerHTML = '<span class="ok-msg">Link copiado.</span>'; }
+      catch { msg.innerHTML = '<span class="error">Não foi possível copiar. Selecione o link acima e copie manualmente.</span>'; }
+      document.body.removeChild(input);
+    }
+  });
+  $("#ref-share").addEventListener("click", () => {
+    window.open(`https://wa.me/?text=${encodeURIComponent(shareText)}`, "_blank");
+  });
+}
+
 // ---------- aba Saldo: seção Cakto (pagamento atual) ----------
 async function renderAdminCakto() {
   const box = $("#admin-cakto");
@@ -2975,6 +3600,7 @@ async function renderAdminSupport(content) {
 // ---------- início ----------
 
 (async function boot() {
+  captureReferralLink();
   if (handleGoogleReturn()) return;
   if (token && user) {
     // Sessão salva: se a conta ainda não fez o onboarding, mostra a tela
@@ -2986,6 +3612,9 @@ async function renderAdminSupport(content) {
       user = { id: me.user.id, name: me.user.name, email: me.user.email, isAdmin: me.user.isAdmin, displayName: me.user.displayName ?? null, onboardingDone: me.user.onboardingDone };
       localStorage.setItem(USER_KEY, JSON.stringify(user));
       if (me.user.onboardingDone === false) showOnboarding(); else { renderShell(); renderScreen(); }
+      // Sessão restaurada: se a pessoa chegou por um link de indicação,
+      // resgata a indicação agora.
+      claimPendingReferral();
     } catch { /* a api já deslogou se a sessão venceu */ }
   } else if (new URLSearchParams(location.search).get("cadastro") === "1") {
     // Deep link (link da bio do Instagram): ?cadastro=1 abre a tela de criar
