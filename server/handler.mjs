@@ -1013,6 +1013,15 @@ route("GET", "/api/dashboard", async (req, res) => {
   const weekAgo = Date.now() - 7 * 24 * 60 * 60 * 1000;
   const info = planInfoOf(user);
   const isTrial = !info.active;
+  const trialLeadsUsed = discoveredMobileCount(companies, leadMap);
+  const userTemplates = await all("SELECT title, body FROM templates WHERE user_id = ?", [user.id]);
+  // Abordagem pronta: o usuário personalizou um modelo de mensagem (criou
+  // um novo ou editou um padrão) ou já enviou alguma mensagem — nos dois
+  // casos ele preparou uma abordagem de verdade. Os modelos padrão nascem
+  // iguais para todo mundo no cadastro, então só contam os diferentes.
+  const approachReady =
+    sends.length > 0 ||
+    userTemplates.some((t) => !DEFAULT_TEMPLATES.some((dt) => dt.title === t.title && dt.body === t.body));
   const searchesToday = info.active ? await searchesTodayCount(user.id) : 0;
   sendJson(res, 200, {
     total: merged.length,
@@ -1042,7 +1051,12 @@ route("GET", "/api/dashboard", async (req, res) => {
     sendLimitPerDay: info.sendsPerDay,
     discoveredCount: discoveredLeads.length,
     newLeads7d: discoveredLeads.filter((l) => l.discovered_at >= weekAgo).length,
-    leadsRemaining: isTrial ? Math.max(0, TRIAL_LEADS - discoveredMobileCount(companies, leadMap)) : -1,
+    leadsRemaining: isTrial ? Math.max(0, TRIAL_LEADS - trialLeadsUsed) : -1,
+    // Contadores de uso do Início (números reais): no teste grátis o teto
+    // é de leads com WhatsApp (10); no plano pago não há teto de leads.
+    leadsUsed: isTrial ? trialLeadsUsed : discoveredLeads.length,
+    leadsLimit: isTrial ? TRIAL_LEADS : -1,
+    approachReady,
     // O teste grátis tem 0 mensagens: o campo fica só por compatibilidade.
     messagesRemaining: isTrial ? 0 : -1,
     responded: merged.filter((c) => c.status === "respondeu" || c.status === "interessado" || c.status === "fechado").length,
