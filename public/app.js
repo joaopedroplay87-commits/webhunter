@@ -229,7 +229,7 @@ $("#auth-form").addEventListener("submit", async (e) => {
 const LEGAL = {
   termos: {
     title: "Termos de uso",
-    body: "O WebHunter é uma ferramenta de prospecção comercial: ele reúne empresas reais com telefone público e ajuda você a entrar em contato oferecendo seus serviços. Você é responsável pelas mensagens que envia e pelo respeito às regras do WhatsApp e à legislação (incluindo a LGPD e as regras contra spam). O teste grátis dá direito a 10 leads. Para mandar mensagens no WhatsApp, é preciso assinar o Pro ou o Ultra. Os planos pagos duram 30 dias, são pagos uma única vez via Pix e não renovam sozinhos. O pagamento é feito no checkout da Cakto e o plano é liberado sozinho quando o pagamento é aprovado. Se a liberação demorar, o administrador pode confirmar o pagamento manualmente.",
+    body: "O WebHunter é uma ferramenta de prospecção comercial: ele reúne empresas reais com telefone público e ajuda você a entrar em contato oferecendo seus serviços. Você é responsável pelas mensagens que envia e pelo respeito às regras do WhatsApp e à legislação (incluindo a LGPD e as regras contra spam). O teste grátis dá direito a 10 leads. Para ver o número do WhatsApp e mandar mensagens, é preciso assinar o Pro ou o Ultra. Os planos pagos duram 30 dias, são pagos uma única vez via Pix e não renovam sozinhos. O pagamento é feito no checkout da Cakto e o plano é liberado sozinho quando o pagamento é aprovado. Se a liberação demorar, o administrador pode confirmar o pagamento manualmente.",
   },
   privacidade: {
     title: "Política de privacidade",
@@ -438,10 +438,17 @@ const SITE_CLAIM_SWAPS = [
 ];
 
 function companyCard(c) {
+  // Número oculto: o servidor tira o telefone no teste grátis, mas mantém
+  // phoneKind — celular sem número na resposta é número pago, não ausência.
+  const numberHidden = (c.phoneKind === "mobile" || c.phoneKind === "landline") && !c.phone;
   const wa = c.phoneKind === "mobile"
-    ? `<button type="button" class="btn btn-wa" data-wa="${c.id}">Chamar no WhatsApp</button>`
+    ? c.phone
+      ? `<button type="button" class="btn btn-wa" data-wa="${c.id}">Chamar no WhatsApp</button>`
+      : `<button type="button" class="btn btn-ghost" data-lock-phone="${c.id}">Ver número — só no plano pago</button>`
     : c.phoneKind === "landline"
-      ? `<a class="btn btn-ghost" href="tel:+${esc(String(c.phone).replace(/\D/g, ""))}">Telefone fixo — sem WhatsApp · Ligar ${esc(fmtPhone(c.phone))}</a>`
+      ? c.phone
+        ? `<a class="btn btn-ghost" href="tel:+${esc(String(c.phone).replace(/\D/g, ""))}">Telefone fixo — sem WhatsApp · Ligar ${esc(fmtPhone(c.phone))}</a>`
+        : `<p class="small" style="margin:0">Telefone fixo — sem WhatsApp.</p>`
       : `<button type="button" class="btn btn-ghost" disabled>Sem telefone cadastrado</button>`;
   return `
   <article class="card" data-card="${c.id}">
@@ -479,10 +486,13 @@ function companyCard(c) {
       <label>Nota sobre este lead</label>
       <textarea data-notes="${c.id}" rows="2" maxlength="1000" placeholder="Ex.: pediu retorno na sexta">${esc(c.notes)}</textarea>
       <button type="button" class="btn btn-navy small" data-save-notes="${c.id}">Salvar nota</button>
+      ${numberHidden ? "" : `
       <label>WhatsApp real (se o número do cartão estiver errado)</label>
       <input type="tel" data-phone="${c.id}" placeholder="31 99999-9999" value="">
       <div class="row">
         <button type="button" class="btn btn-navy small" data-save-phone="${c.id}">Salvar número</button>
+      </div>`}
+      <div class="row">
         <button type="button" class="btn btn-ghost small" data-fav="${c.id}">${c.favorite ? "Tirar dos favoritos" : "Marcar favorito"}</button>
       </div>
       <div class="row" style="margin-top:8px">
@@ -496,6 +506,9 @@ function bindCompanyCards(companies, refresh) {
   const byId = new Map(companies.map((c) => [c.id, c]));
   root().querySelectorAll("[data-wa]").forEach((b) =>
     b.addEventListener("click", () => openWhats(byId.get(Number(b.getAttribute("data-wa"))))),
+  );
+  root().querySelectorAll("[data-lock-phone]").forEach((b) =>
+    b.addEventListener("click", () => openSendBlockedModal("phone")),
   );
   root().querySelectorAll("[data-status]").forEach((sel) =>
     sel.addEventListener("change", async () => {
@@ -549,10 +562,12 @@ function bindCompanyCards(companies, refresh) {
 
 // Bloqueio de envio do teste grátis: mandar mensagem é só no plano pago.
 // Mostra o motivo e o botão para os Planos (que abre a tela de pagamento).
-function openSendBlockedModal() {
+// kind "phone": o bloqueio é por ver o número (o número também é pago).
+function openSendBlockedModal(kind) {
+  const phone = kind === "phone";
   openModal(`
-    <h2 class="font-display" style="margin-top:0">Pra mandar mensagem, assine o Pro ou o Ultra</h2>
-    <p>No teste grátis você busca e acha as empresas, mas mandar mensagem no WhatsApp é só para quem tem plano pago.</p>
+    <h2 class="font-display" style="margin-top:0">${phone ? "Pra ver o número e mandar mensagem, assine o Pro ou o Ultra" : "Pra mandar mensagem, assine o Pro ou o Ultra"}</h2>
+    <p>${phone ? "No teste grátis você vê as empresas, mas o número do WhatsApp e o envio de mensagens são só para quem tem plano pago." : "No teste grátis você busca e acha as empresas, mas mandar mensagem no WhatsApp é só para quem tem plano pago."}</p>
     <div class="row">
       <button type="button" class="btn btn-ghost" data-close>Cancelar</button>
       <button type="button" class="btn btn-green" id="wa-plans">Ver planos</button>
@@ -637,7 +652,7 @@ async function screenHome() {
     ? `<section class="card"><h2 class="font-display">Plano ${d.planTier === "ultra" ? "Ultra" : "Pro"} ativo</h2>
        <p>Seu acesso completo está liberado${d.planMaterial ? ", incluindo o material Como vender sites com IA" : ""}${d.planExpiresAt ? `, válido até <b>${new Date(d.planExpiresAt).toLocaleDateString("pt-BR")}</b>` : ""}. Hoje restam <b>${Math.max(0, d.searchesRemainingToday)}</b> buscas e <b>${Math.max(0, d.sendsRemainingToday)}</b> envios do seu plano.</p></section>`
     : `<section class="card"><h2 class="font-display">Teste grátis</h2>
-       <p>Restam <b>${Math.max(0, d.leadsRemaining)}</b> leads com WhatsApp no teste grátis. Para mandar mensagens, assine o Pro ou o Ultra.</p>
+       <p>Restam <b>${Math.max(0, d.leadsRemaining)}</b> leads com WhatsApp no teste grátis. Para ver o número e mandar mensagens, assine o Pro ou o Ultra.</p>
        <button type="button" class="btn btn-green" id="home-pix">Liberar acesso completo com Pix</button></section>`;
   const paymentCard = pending
     ? `<section class="card" style="border-color:var(--warn)"><h3 class="font-display" style="margin-bottom:4px">Pagamento aguardando confirmação</h3>
@@ -1017,7 +1032,7 @@ async function leadsScreen({ onlyDiscovered, title }) {
     if (seg) list = list.filter((c) => c.segment === seg);
     if (site) list = list.filter((c) => c.siteStatus === site);
     if (st) list = list.filter((c) => c.status === st);
-    if ($("#lead-phone").checked) list = list.filter((c) => c.phone);
+    if ($("#lead-phone").checked) list = list.filter((c) => c.phone || c.phoneKind);
     if ($("#lead-fav").checked) list = list.filter((c) => c.favorite);
     if ($("#lead-mine").checked) list = list.filter((c) => !c.isReal);
     list = [...list].sort((a, b) => {
@@ -1088,9 +1103,13 @@ async function screenConversations() {
     $("#conv-list").innerHTML = list.length ? list.map((c) => {
       const last = lastByCompany.get(c.id);
       const wa = c.phoneKind === "mobile"
-        ? `<button type="button" class="btn btn-wa" data-wa="${c.id}" style="width:100%;margin-top:10px">Continuar no WhatsApp</button>`
+        ? c.phone
+          ? `<button type="button" class="btn btn-wa" data-wa="${c.id}" style="width:100%;margin-top:10px">Continuar no WhatsApp</button>`
+          : `<button type="button" class="btn btn-ghost" data-lock-phone="${c.id}" style="width:100%;margin-top:10px">Ver número — só no plano pago</button>`
         : c.phoneKind === "landline"
-          ? `<p class="small" style="margin:10px 0 0">Telefone fixo — sem WhatsApp. <a href="tel:+${esc(String(c.phone).replace(/\D/g, ""))}">Ligar ${esc(fmtPhone(c.phone))}</a></p>`
+          ? c.phone
+            ? `<p class="small" style="margin:10px 0 0">Telefone fixo — sem WhatsApp. <a href="tel:+${esc(String(c.phone).replace(/\D/g, ""))}">Ligar ${esc(fmtPhone(c.phone))}</a></p>`
+            : `<p class="small" style="margin:10px 0 0">Telefone fixo — sem WhatsApp.</p>`
           : "";
       return `
       <article class="card">
@@ -1107,6 +1126,9 @@ async function screenConversations() {
     root().querySelectorAll("#conv-list [data-wa]").forEach((b) =>
       b.addEventListener("click", () => openWhats(base.find((c) => c.id === Number(b.getAttribute("data-wa"))))),
     );
+    root().querySelectorAll("#conv-list [data-lock-phone]").forEach((b) =>
+      b.addEventListener("click", () => openSendBlockedModal("phone")),
+    );
   }
   ["conv-q", "conv-status", "conv-order"].forEach((id) => {
     $(`#${id}`).addEventListener("input", apply);
@@ -1121,7 +1143,7 @@ async function screenHistory() {
     ? data.entries.map((e) => `
       <article class="card">
         <p class="lead-name">${esc(e.companyName)}</p>
-        <p class="small muted" style="margin:4px 0">${esc(fmtPhone(e.phone))} · ${esc(fmtDate(e.createdAt))}</p>
+        <p class="small muted" style="margin:4px 0">${e.phone ? `${esc(fmtPhone(e.phone))} · ` : ""}${esc(fmtDate(e.createdAt))}</p>
         <p class="small" style="white-space:pre-wrap;margin:6px 0 0">${esc(e.message)}</p>
       </article>`).join("")
     : `<section class="card"><p style="margin:0">Nenhum envio ainda. Quando você chamar uma empresa no WhatsApp, o envio aparece aqui.</p></section>`;
@@ -1467,7 +1489,7 @@ async function openPix() {
     } else {
       inner = `
         <h2 class="font-display" style="margin-top:0">Pagamento</h2>
-        ${dash.leadsRemaining >= 0 ? `<div class="card" style="border-color:#fbbf24"><h3 class="font-display" style="margin:0 0 4px">Teste grátis</h3><p class="small" style="margin:0">Restam ${dash.leadsRemaining} leads com WhatsApp no teste grátis. Para mandar mensagens, assine o Pro ou o Ultra.</p></div>` : ""}
+        ${dash.leadsRemaining >= 0 ? `<div class="card" style="border-color:#fbbf24"><h3 class="font-display" style="margin:0 0 4px">Teste grátis</h3><p class="small" style="margin:0">Restam ${dash.leadsRemaining} leads com WhatsApp no teste grátis. Para ver o número e mandar mensagens, assine o Pro ou o Ultra.</p></div>` : ""}
         <div class="card" style="margin-top:12px">
           <h3 class="font-display" style="margin:0 0 6px">Plano ${planName}</h3>
           <ul class="small" style="margin:0;padding-left:18px">${benefits().map((b) => `<li>${esc(b)}</li>`).join("")}</ul>
