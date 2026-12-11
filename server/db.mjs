@@ -339,6 +339,16 @@ CREATE TABLE IF NOT EXISTS signup_attempts (
   created_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS signup_attempts_ip_created ON signup_attempts (ip, created_at);
+-- Limite genérico por "escopo" (ex.: login-ip:1.2.3.4, support-user:42):
+-- uma linha por tentativa registrada, com a hora. Linhas com mais de 24 h
+-- são podadas a cada verificação. Serve para travar abuso em rotas que
+-- criam linhas no banco (login, cliques de indicação, suporte, feedback,
+-- importação, Pix) sem precisar de memória entre invocações serverless.
+CREATE TABLE IF NOT EXISTS rate_limits (
+  scope TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS rate_limits_scope_created ON rate_limits (scope, created_at);
 `;
 
 const DDL_PG = `
@@ -656,6 +666,16 @@ CREATE TABLE IF NOT EXISTS signup_attempts (
   created_at BIGINT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS signup_attempts_ip_created ON signup_attempts (ip, created_at);
+-- Limite genérico por "escopo" (ex.: login-ip:1.2.3.4, support-user:42):
+-- uma linha por tentativa registrada, com a hora. Linhas com mais de 24 h
+-- são podadas a cada verificação. Serve para travar abuso em rotas que
+-- criam linhas no banco (login, cliques de indicação, suporte, feedback,
+-- importação, Pix) sem precisar de memória entre invocações serverless.
+CREATE TABLE IF NOT EXISTS rate_limits (
+  scope TEXT NOT NULL,
+  created_at BIGINT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS rate_limits_scope_created ON rate_limits (scope, created_at);
 `;
 
 // ---------------------------------------------------------------------------

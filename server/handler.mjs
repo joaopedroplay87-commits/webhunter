@@ -21,6 +21,9 @@ const GOOGLE_CLIENT_SECRET = process.env.GOOGLE_CLIENT_SECRET || "";
 const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const LOGIN_MAX_FAILURES = 5;
 const LOGIN_LOCK_MS = 15 * 60 * 1000;
+// Trava por IP do login: 30 tentativas com falha por IP em 15 min.
+const LOGIN_IP_MAX_FAILURES = 30;
+const LOGIN_IP_WINDOW_MS = 15 * 60 * 1000;
 const TRIAL_LEADS = 10;
 // O teste grátis NÃO tem envios: buscar e achar leads é grátis, mas mandar
 // mensagem no WhatsApp exige plano pago ativo (qualquer plano) — ou ser o
@@ -1009,8 +1012,17 @@ const SIGNUP_MAX_PER_IP_PER_HOUR = 5;
 const SIGNUP_WINDOW_MS = 60 * 60 * 1000;
 
 function clientIp(req) {
-  const forwarded = String(req.headers?.["x-forwarded-for"] ?? "").split(",")[0].trim();
-  if (forwarded) return forwarded.slice(0, 120);
+  const forwarded = String(req.headers?.["x-forwarded-for"] ?? "");
+  const parts = forwarded.split(",").map((s) => s.trim()).filter(Boolean);
+  if (parts.length > 0) {
+    // Na Vercel, o edge acrescenta o IP real do cliente ao FINAL da lista:
+    // a primeira entrada pode ser forjada por quem chama (bastava mandar
+    // "X-Forwarded-For: <qualquer coisa>" para o limite por IP contar
+    // outro IP e o ataque de criação em massa continuar). Fora da Vercel
+    // (servidor comum atrás de um único proxy), a primeira é a do cliente.
+    const ip = process.env.VERCEL ? parts[parts.length - 1] : parts[0];
+    return ip.slice(0, 120);
+  }
   const remote = req.socket?.remoteAddress ?? "";
   return String(remote).slice(0, 120) || "desconhecido";
 }
@@ -1028,6 +1040,40 @@ async function checkSignupRateLimit(req) {
     throw httpError(429, "Muitas tentativas. Tente de novo em alguns minutos.");
   }
   await run("INSERT INTO signup_attempts (ip, created_at) VALUES (?, ?)", [ip, now]);
+}
+
+// ---------- limite genérico por escopo (login, cliques, escrita) ----------
+// Mesmo padrão do limite de cadastro, mas para qualquer "escopo" (ex.:
+// "login-ip:1.2.3.4" ou "support-user:42"), na tabela rate_limits — o
+// contador fica no banco porque limite em memória não sobrevive entre as
+// invocações serverless da Vercel. Linhas com mais de 24 h são podadas a
+// cada verificação (a poda é de 24 h, maior que qualquer janela usada,
+// para a contagem de cada janela continuar exata).
+// checkRateLimit: conta e registra a tentativa de uma vez (rotas de
+// escrita e cliques). O login usa as duas funções separadas: confere no
+// começo e só registra quando a tentativa FALHA, para login certo nunca
+// gastar a cota de ninguém.
+const RATE_LIMIT_PRUNE_MS = 24 * 60 * 60 * 1000;
+
+async function rateLimitCount(scope, windowMs) {
+  const now = Date.now();
+  await run("DELETE FROM rate_limits WHERE created_at < ?", [now - RATE_LIMIT_PRUNE_MS]);
+  const row = await get("SELECT COUNT(*) AS n FROM rate_limits WHERE scope = ? AND created_at >= ?", [
+    scope,
+    now - windowMs,
+  ]);
+  return Number(row?.n ?? 0);
+}
+
+async function rateLimitRecord(scope) {
+  await run("INSERT INTO rate_limits (scope, created_at) VALUES (?, ?)", [scope, Date.now()]);
+}
+
+async function checkRateLimit(scope, max, windowMs, message) {
+  if ((await rateLimitCount(scope, windowMs)) >= max) {
+    throw httpError(429, message ?? "Muitas tentativas. Tente de novo em alguns minutos.");
+  }
+  await rateLimitRecord(scope);
 }
 
 // ---------- rotas da API ----------
@@ -1060,14 +1106,26 @@ route("POST", "/api/register", async (req, res, body) => {
 route("POST", "/api/login", async (req, res, body) => {
   const email = String(body.email ?? "").trim().toLowerCase();
   const password = String(body.password ?? "");
+  // Trava por IP contra teste de senha em massa (password spraying) e
+  // contra travar a conta dos outros: o bloqueio por conta (5 erros =
+  // 15 min) não segura quem testa uma senha em várias contas, nem quem
+  // tranca a conta de alguém com 5 erros a cada 15 min. Só as tentativas
+  // que FALHAM contam — login certo nunca gasta a cota. 30 falhas por IP
+  // em 15 min é folga para uso normal e trava o robô.
+  const loginScope = `login-ip:${clientIp(req)}`;
+  if ((await rateLimitCount(loginScope, LOGIN_IP_WINDOW_MS)) >= LOGIN_IP_MAX_FAILURES) {
+    throw httpError(429, "Muitas tentativas de login. Tente de novo em alguns minutos.");
+  }
   const user = await get("SELECT * FROM users WHERE email = ?", [email]);
   const now = Date.now();
   if (user?.locked_until && user.locked_until > now) {
     const minutes = Math.max(1, Math.ceil((user.locked_until - now) / 60000));
+    await rateLimitRecord(loginScope);
     throw httpError(400, `Conta bloqueada por muitas tentativas de login erradas. Tente de novo em ${minutes} min.`);
   }
   const valid = verifyPassword(password, user ? user.password_hash : DUMMY_PASSWORD_HASH);
   if (!user || !valid) {
+    await rateLimitRecord(loginScope);
     if (user) {
       const next = (user.failed_login_count ?? 0) + 1;
       if (next >= LOGIN_MAX_FAILURES) {
@@ -1173,6 +1231,9 @@ route("GET", "/api/prompts", async (req, res) => {
 
 route("POST", "/api/change-password", async (req, res, body) => {
   const { user, token } = await requireUser(req);
+  // 10 trocas por hora por conta: troca de senha é rara, e sem limite uma
+  // sessão roubada poderia chutar a senha atual sem parar.
+  await checkRateLimit(`change-password-user:${user.id}`, 10, 60 * 60 * 1000);
   const currentPassword = String(body.currentPassword ?? "");
   const newPassword = String(body.newPassword ?? "");
   if (user.password_hash) {
@@ -1366,11 +1427,15 @@ route("GET", "/api/referral", async (req, res) => {
 
 // Clique no link de indicação: SEM autenticação (quem clica ainda não tem
 // conta). Código inválido devolve 200 { ok: false } sem revelar nada.
+// Sem limite, qualquer um enchia a tabela de cliques e inflava a contagem
+// de quem indicou: 30 cliques por IP por hora (clique de verdade é um por
+// visitante; código inválido nem conta, porque não grava nada).
 route("POST", "/api/ref-click", async (req, res, body) => {
-  const code = String(body.code ?? "").trim();
+  const code = String(body.code ?? "").trim().slice(0, 64);
   if (!code) return sendJson(res, 200, { ok: false });
   const row = await get("SELECT user_id FROM referral_codes WHERE code = ?", [code]);
   if (!row) return sendJson(res, 200, { ok: false });
+  await checkRateLimit(`refclick-ip:${clientIp(req)}`, 30, 60 * 60 * 1000);
   await run("INSERT INTO referral_clicks (code, created_at) VALUES (?, ?)", [code, Date.now()]);
   sendJson(res, 200, { ok: true });
 });
@@ -1655,6 +1720,14 @@ route("POST", "/api/leads/:companyId", async (req, res, body, _query, params) =>
   const { user } = await requireUser(req);
   const companyId = Number(params.companyId);
   if (!Number.isInteger(companyId) || companyId <= 0) throw httpError(400, "Empresa inválida.");
+  // A empresa tem que existir e ser visível para quem chama (catálogo ou
+  // importada por ele): antes, qualquer id criava uma linha de lead — até
+  // de empresa importada por outro usuário ou de empresa que nem existe
+  // (nesse caso o banco devolvia 500). Mesmo padrão do /api/send.
+  const company = await get("SELECT * FROM companies WHERE id = ?", [companyId]);
+  if (!company || (company.owner_user_id !== null && company.owner_user_id !== user.id)) {
+    throw httpError(404, "Empresa não encontrada.");
+  }
   // CRM: os 7 status válidos (Novo lead, Qualificado, Primeiro contato,
   // Respondeu, Fechado, Perdido — Respondeu inclui Interessado). Status
   // fora desta lista é recusado com 400.
@@ -1782,6 +1855,9 @@ route("GET", "/api/templates", async (req, res) => {
 
 route("POST", "/api/templates", async (req, res, body) => {
   const { user } = await requireUser(req);
+  // 30 modelos por hora por conta: modelo é criado de vez em quando, e sem
+  // limite uma conta enchia a tabela de linhas.
+  await checkRateLimit(`templates-user:${user.id}`, 30, 60 * 60 * 1000);
   const title = String(body.title ?? "").trim().slice(0, 80);
   const text = String(body.body ?? "").trim().slice(0, 2000);
   if (!title || !text) throw httpError(400, "Escreva o título e o texto do modelo.");
@@ -1959,6 +2035,9 @@ route("GET", "/api/sales", async (req, res, _body, query) => {
 
 route("POST", "/api/sales", async (req, res, body) => {
   const { user } = await requireUser(req);
+  // 60 vendas por hora por conta: venda é digitada uma a uma, e sem limite
+  // uma conta enchia a tabela (e o gráfico) de linhas inventadas.
+  await checkRateLimit(`sales-user:${user.id}`, 60, 60 * 60 * 1000);
   const description = String(body.description ?? "").trim().slice(0, 200);
   if (!description) throw httpError(400, "Escreva a descrição da venda.");
   const value = Number(body.value);
@@ -2002,6 +2081,10 @@ route("DELETE", "/api/sales/:id", async (req, res, _body, _query, params) => {
 
 route("POST", "/api/import", async (req, res, body) => {
   const { user } = await requireUser(req);
+  // 10 importações por hora por conta: cada chamada pode criar 500
+  // empresas + 500 linhas de atividade, então sem limite uma conta
+  // sozinha inchava o banco (e o tráfego) sem parar.
+  await checkRateLimit(`import-user:${user.id}`, 10, 60 * 60 * 1000);
   const rows = Array.isArray(body.rows) ? body.rows.slice(0, 500) : [];
   if (rows.length === 0) throw httpError(400, "Nenhuma linha para importar.");
   let imported = 0;
@@ -2056,6 +2139,9 @@ route("GET", "/api/team", async (req, res) => {
 
 route("POST", "/api/team", async (req, res, body) => {
   const { user } = await requireUser(req);
+  // 20 membros por hora por conta: equipe é montada de vez em quando, e
+  // sem limite uma conta enchia a tabela de linhas.
+  await checkRateLimit(`team-user:${user.id}`, 20, 60 * 60 * 1000);
   const name = String(body.name ?? "").trim().slice(0, 80);
   if (name.length < 2) throw httpError(400, "Escreva o nome do membro.");
   const info = await run(
@@ -2122,11 +2208,21 @@ route("POST", "/api/settings", async (req, res, body) => {
 // suporte; senão, "aguardando". Mensagens antigas, gravadas antes das
 // respostas existirem, continuam aparecendo (só não têm respostas ainda).
 async function loadSupportThreads(onlyUserId) {
-  const messageRows = await all(
-    `SELECT m.*, u.name AS user_name, u.email AS user_email FROM support_messages m
-     JOIN users u ON u.id = m.user_id ORDER BY m.id DESC`,
-  );
-  const filtered = onlyUserId ? messageRows.filter((r) => r.user_id === onlyUserId) : messageRows;
+  // O filtro por usuário é no SQL: antes, a função carregava TODAS as
+  // conversas de suporte (com nome e e-mail de todo mundo) e filtrava em
+  // JavaScript — a resposta só trazia as próprias, mas o servidor lia os
+  // dados de todos a cada chamada de um usuário comum.
+  const messageRows = onlyUserId
+    ? await all(
+        `SELECT m.*, u.name AS user_name, u.email AS user_email FROM support_messages m
+         JOIN users u ON u.id = m.user_id WHERE m.user_id = ? ORDER BY m.id DESC`,
+        [onlyUserId],
+      )
+    : await all(
+        `SELECT m.*, u.name AS user_name, u.email AS user_email FROM support_messages m
+         JOIN users u ON u.id = m.user_id ORDER BY m.id DESC`,
+      );
+  const filtered = messageRows;
   if (filtered.length === 0) return [];
   const ids = filtered.map((r) => r.id);
   const replyRows = await all(
@@ -2163,6 +2259,9 @@ async function loadSupportThreads(onlyUserId) {
 
 route("POST", "/api/support", async (req, res, body) => {
   const { user } = await requireUser(req);
+  // 10 mensagens por hora por conta: suporte é conversa, não rajada — sem
+  // limite uma conta enchia a caixa de entrada do administrador.
+  await checkRateLimit(`support-user:${user.id}`, 10, 60 * 60 * 1000);
   const subject = String(body.subject ?? "").trim().slice(0, 120);
   const text = String(body.body ?? "").trim().slice(0, 2000);
   if (subject.length < 2 || text.length < 5) throw httpError(400, "Escreva o assunto e a mensagem.");
@@ -2183,6 +2282,8 @@ route("GET", "/api/support", async (req, res) => {
 // usuário, só às suas próprias (a separação é conferida aqui, no servidor).
 route("POST", "/api/support/:id/reply", async (req, res, body, _query, params) => {
   const { user } = await requireUser(req);
+  // 30 respostas por hora por conta: conversa de suporte, com folga.
+  await checkRateLimit(`support-reply-user:${user.id}`, 30, 60 * 60 * 1000);
   const messageId = Number(params.id);
   if (!Number.isInteger(messageId) || messageId <= 0) throw httpError(400, "Conversa inválida.");
   const text = String(body.body ?? "").trim().slice(0, 2000);
@@ -2208,6 +2309,9 @@ route("GET", "/api/admin/support", async (req, res) => {
 
 route("POST", "/api/feedback", async (req, res, body) => {
   const { user } = await requireUser(req);
+  // 5 feedbacks por hora por conta: feedback é raro, e sem limite uma
+  // conta enchia a tabela (o bônus de +10 leads já é uma única vez).
+  await checkRateLimit(`feedback-user:${user.id}`, 5, 60 * 60 * 1000);
   const text = String(body.body ?? "").trim().slice(0, 2000);
   if (text.length < 3) throw httpError(400, "Escreva seu feedback.");
   await run(
@@ -2270,6 +2374,10 @@ route("GET", "/api/mp/status", async (req, res) => {
 
 route("POST", "/api/mp/pix", async (req, res, body) => {
   const { user } = await requireUser(req);
+  // 10 cobranças Pix por hora por conta: cada chamada cria uma linha e
+  // chama a API do Mercado Pago, então sem limite uma conta enchia a
+  // tabela de cobranças "criando" e martelava o Mercado Pago.
+  await checkRateLimit(`mp-pix-user:${user.id}`, 10, 60 * 60 * 1000);
   if (planInfoOf(user).active) {
     throw httpError(400, "Seu plano já está ativo e dentro da validade. Se quiser renovar, fale com o suporte.");
   }
@@ -3743,6 +3851,9 @@ function serveStatic(req, res, pathname) {
     "Content-Type": MIME[extname(rel)] ?? "application/octet-stream",
     "Content-Length": body.length,
     "X-Content-Type-Options": "nosniff",
+    // A tela de login/cadastro também é arquivo estático: sem o DENY aqui,
+    // ela podia ser aberta dentro de um iframe de outro site (clickjacking).
+    "X-Frame-Options": "DENY",
     "Referrer-Policy": "no-referrer",
   });
   res.end(body);
@@ -3784,8 +3895,12 @@ export async function handleRequest(req, res) {
     const status = e && typeof e === "object" && "status" in e ? e.status : 500;
     if (status === 500) console.error(e);
     try {
+      // Erro 500 nunca devolve a mensagem crua: ela pode vir do banco
+      // (ex.: "UNIQUE constraint failed: users.email") e revelar nomes de
+      // tabelas e colunas. Erros com status próprio (400/401/403/404/429)
+      // são mensagens feitas para o usuário e continuam iguais.
       sendJson(res, status, {
-        error: e instanceof Error ? e.message : "Erro inesperado. Tente de novo.",
+        error: status === 500 ? "Erro inesperado. Tente de novo." : (e instanceof Error ? e.message : "Erro inesperado. Tente de novo."),
         ...(e && typeof e === "object" && e.code ? { code: e.code } : {}),
       });
     } catch {
