@@ -1480,9 +1480,11 @@ async function screenSearch() {
         <span class="picker-ic">${IC.chevrons}</span>
       </button>
       <p style="font-weight:600;font-size:14px;margin:10px 0 6px">Segmentos</p>
-      <div class="chips" id="search-segments">
-        ${d.segments.map((s) => `<button type="button" class="chip-btn ${segmentParam === s.name ? "on" : ""}" data-seg="${esc(s.name)}" aria-pressed="${segmentParam === s.name}">${esc(s.name)}</button>`).join("")}
-      </div>
+      <button type="button" class="picker-btn" id="search-segments" aria-haspopup="listbox" aria-label="Escolher segmentos da busca">
+        <span class="picker-ic">${IC.layout}</span>
+        <span class="picker-label" id="search-segments-label" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">Todos os segmentos</span>
+        <span class="picker-ic">${IC.chevrons}</span>
+      </button>
       <button type="button" class="sr-adv-toggle" id="search-adv-toggle" aria-expanded="false" aria-controls="search-adv">Aprimorar busca <span id="search-adv-chev" aria-hidden="true">▾</span></button>
       <div id="search-adv" hidden>
         <p class="sr-adv-label">Buscar empresas com site?</p>
@@ -1530,13 +1532,45 @@ async function screenSearch() {
     </section>
   </div>`;
   const chosen = new Set(segmentParam ? [segmentParam] : []);
-  root().querySelectorAll("#search-segments [data-seg]").forEach((b) =>
-    b.addEventListener("click", () => {
-      const name = b.getAttribute("data-seg");
-      if (chosen.has(name)) { chosen.delete(name); b.classList.remove("on"); b.setAttribute("aria-pressed", "false"); }
-      else { chosen.add(name); b.classList.add("on"); b.setAttribute("aria-pressed", "true"); }
-    }),
-  );
+  // Segmentos no mesmo seletor de Cidade/Estado: o botão mostra o resumo
+  // da escolha e o modal lista os 85 segmentos do catálogo. Tocar num
+  // segmento marca/desmarca sem fechar (multi-seleção); "Concluir", o
+  // fundo ou Esc fecha mantendo a escolha. Limite de 12 por busca, como
+  // o servidor já impõe.
+  function renderSegmentsLabel() {
+    const el = $("#search-segments-label");
+    if (chosen.size === 0) el.textContent = "Todos os segmentos";
+    else if (chosen.size === 1) el.textContent = [...chosen][0];
+    else el.textContent = `${chosen.size} segmentos`;
+  }
+  function openSegmentsPicker() {
+    const html = pickerOption("", chosen.size === 0, "Todos os segmentos") +
+      d.segments.map((s) => pickerOption(s.name, chosen.has(s.name), s.name)).join("") +
+      `<div style="position:sticky;bottom:0;background:var(--bg);padding:12px 0 0"><button type="button" class="btn btn-green" id="seg-picker-done" style="width:100%">Concluir</button></div>`;
+    const closePicker = openPicker(html);
+    const modal = $("#modal-root");
+    modal.querySelectorAll("[data-pick]").forEach((b) =>
+      b.addEventListener("click", () => {
+        const v = b.getAttribute("data-pick");
+        if (v === "") { chosen.clear(); }
+        else if (chosen.has(v)) { chosen.delete(v); }
+        else {
+          if (chosen.size >= 12) { toast("Escolha no máximo 12 segmentos."); return; }
+          chosen.add(v);
+        }
+        modal.querySelectorAll("[data-pick]").forEach((o) => {
+          const ov = o.getAttribute("data-pick");
+          const on = ov === "" ? chosen.size === 0 : chosen.has(ov);
+          o.setAttribute("aria-selected", String(on));
+          o.querySelector(".picker-check").innerHTML = on ? IC.check : "";
+        });
+        renderSegmentsLabel();
+      }),
+    );
+    modal.querySelector("#seg-picker-done").addEventListener("click", () => { closePicker(); });
+  }
+  $("#search-segments").addEventListener("click", openSegmentsPicker);
+  renderSegmentsLabel();
 
   // ---------- filtros "Aprimorar busca" (estilo DevLeads) ----------
   let withSite = false;
