@@ -25,9 +25,13 @@ const LOGIN_LOCK_MS = 15 * 60 * 1000;
 const LOGIN_IP_MAX_FAILURES = 30;
 const LOGIN_IP_WINDOW_MS = 15 * 60 * 1000;
 const TRIAL_LEADS = 10;
-// O teste grátis NÃO tem envios: buscar e achar leads é grátis, mas mandar
-// mensagem no WhatsApp exige plano pago ativo (qualquer plano) — ou ser o
-// administrador. Não existe mais cota de mensagens grátis no teste.
+// REVERSÃO TEMPORÁRIA (João, 2026-12-12): o teste grátis volta a ter
+// 10 mensagens no WhatsApp, com o número visível, igual era antes de
+// 2026-12-11 — porque os vídeos no ar prometem "10 leads e 10 mensagens".
+// Quando a promoção (impulsionamentos) acabar, voltar para 10 leads e
+// 0 mensagens + número escondido: apagar TRIAL_MESSAGES, voltar canSeePhone
+// para só plano pago ativo/admin e o bloqueio plan_required no /api/send.
+const TRIAL_MESSAGES = 10;
 const PLAN_TOTAL_CENTS = { pro: 1990, ultra: 3490, mega: 5990, master: 9990 };
 const MATERIAL_CENTS = 1000;
 
@@ -224,11 +228,19 @@ function planInfoOf(user) {
   };
 }
 
-// Só plano pago ativo (ou o administrador) vê o número do WhatsApp: no
-// teste grátis o número é pago — senão a pessoa copia o número, cola no
-// próprio WhatsApp e manda por fora, furando o bloqueio de envio.
+// REVERSÃO TEMPORÁRIA (João, 2026-12-12): no teste grátis o número volta
+// a aparecer, porque para mandar as 10 mensagens do teste a pessoa precisa
+// ver o número — igual era antes de 2026-12-11. Quando a promoção acabar,
+// voltar para: só plano pago ativo (ou admin) vê o número.
 function canSeePhone(user) {
-  return planInfoOf(user).active || user.is_admin === 1;
+  return true;
+}
+
+// Quantos envios o usuário já fez no total (toda a vida da conta): a cota
+// de 10 mensagens do teste grátis conta aqui, no servidor, nunca no cliente.
+async function trialSendsCount(userId) {
+  const row = await get("SELECT COUNT(*) AS n FROM send_log WHERE user_id = ?", [userId]);
+  return Number(row?.n ?? 0);
 }
 
 function isSameLocalDay(ms, ref) {
@@ -422,9 +434,10 @@ function publicUser(u) {
 }
 
 // Monta o objeto da empresa que vai para a tela. showPhone=false esconde
-// o número (teste grátis): o telefone vira null, mas phoneKind continua
-// dizendo se é celular (tem WhatsApp) ou fixo — a tela precisa saber disso
-// para mostrar o cadeado "Ver número — só no plano pago" no lugar do botão.
+// o número (o telefone vira null, mas phoneKind continua dizendo se é
+// celular ou fixo). REVERSÃO TEMPORÁRIA (2026-12-12): canSeePhone devolve
+// true para todo mundo, então o número vai na resposta também no teste
+// grátis; o cadeado só aparece quando a empresa não tem telefone de verdade.
 function mergeCompany(c, lead, segMap, showPhone = true) {
   const phone = lead?.phone_override ?? c.phone;
   return {
@@ -1533,15 +1546,21 @@ route("GET", "/api/dashboard", async (req, res) => {
     planMaterial: user.plan_material === 1,
     planExpiresAt: info.expiresAt ? new Date(info.expiresAt).toISOString() : null,
     planExpired: info.expired,
-    // Só plano pago ativo (ou o administrador) pode mandar mensagem: o
-    // teste grátis tem 0 envios. A tela usa isto para mostrar o bloqueio
-    // antes mesmo de abrir o formulário do WhatsApp.
-    canSend: info.active || user.is_admin === 1,
+    // REVERSÃO TEMPORÁRIA (João, 2026-12-12): o teste grátis tem
+    // 10 mensagens. canSend é verdadeiro enquanto restar mensagem grátis;
+    // a contagem é no servidor (send_log), nunca no cliente. O admin não
+    // tem cota de trial (manda 200/dia, como antes). A tela usa isto para
+    // mostrar o bloqueio antes mesmo de abrir o formulário.
+    canSend: info.active || user.is_admin === 1 || (isTrial && sends.length < TRIAL_MESSAGES),
     companiesUsed,
     companiesRemaining: info.active ? Math.max(0, companiesLimit - companiesUsed) : -1,
     companiesLimit,
-    sendsRemainingToday: info.active ? Math.max(0, info.sendsPerDay - sentToday) : -1,
-    sendLimitPerDay: info.sendsPerDay,
+    sendsRemainingToday: info.active
+      ? Math.max(0, info.sendsPerDay - sentToday)
+      : user.is_admin === 1
+        ? Math.max(0, PLAN_SENDS_PER_DAY - sentToday)
+        : Math.max(0, TRIAL_MESSAGES - sends.length),
+    sendLimitPerDay: info.active ? info.sendsPerDay : user.is_admin === 1 ? PLAN_SENDS_PER_DAY : TRIAL_MESSAGES,
     discoveredCount,
     newLeads7d,
     leadsRemaining: isTrial ? Math.max(0, TRIAL_LEADS - trialLeadsUsed) : Math.max(0, companiesLimit - companiesUsed),
@@ -1551,8 +1570,9 @@ route("GET", "/api/dashboard", async (req, res) => {
     leadsUsed: isTrial ? trialLeadsUsed : companiesUsed,
     leadsLimit: isTrial ? TRIAL_LEADS : companiesLimit,
     approachReady,
-    // O teste grátis tem 0 mensagens: o campo fica só por compatibilidade.
-    messagesRemaining: isTrial ? 0 : -1,
+    // REVERSÃO TEMPORÁRIA (2026-12-12): 10 mensagens no teste grátis
+    // (o admin não tem cota: -1, ilimitado no trial).
+    messagesRemaining: isTrial && user.is_admin !== 1 ? Math.max(0, TRIAL_MESSAGES - sends.length) : -1,
     responded: (statusCount.get("respondeu") ?? 0) + (statusCount.get("interessado") ?? 0) + (statusCount.get("fechado") ?? 0),
     segments: [...segGroups.counts.entries()].map(([name, count]) => ({ name, count })).sort((a, b) => b.count - a.count),
     cities: cityRows.map((r) => ({ name: r.city, state: r.state })),
@@ -1830,7 +1850,8 @@ route("POST", "/api/search", async (req, res, body) => {
   const segMap = segGroups.canonical;
   const now = Date.now();
   const found = [];
-  // No teste grátis o número não vai na resposta: a busca devolve só a
+  // REVERSÃO TEMPORÁRIA (2026-12-12): o número vai na resposta também no
+  // teste grátis (canSeePhone devolve true); antes, a busca devolvia só a
   // empresa (nome, segmento, cidade e que tem WhatsApp).
   const showPhone = canSeePhone(user);
   for (const row of candRows) {
@@ -1893,8 +1914,10 @@ route("GET", "/api/companies", async (req, res, _body, query) => {
   //  - onlyDiscovered=1: só leads já revelados (Meus leads, Início,
   //    modal de venda, Conversas);
   //  - onlyLeads=1: revelados OU importados (CRM).
-  // No teste grátis a lista de leads vem sem o número (ver mergeCompany):
-  // esconder só na tela não basta, o número vazaria na resposta da API.
+  // REVERSÃO TEMPORÁRIA (2026-12-12): a lista de leads vem COM o número
+  // também no teste grátis (ver mergeCompany); esconder só na tela não
+  // bastaria, o número vazaria na resposta da API — por isso o corte é
+  // aqui, no servidor.
   const segGroups = await loadSegmentGroups(user.id);
   const f = {
     onlyDiscovered: query.get("onlyDiscovered") === "1",
@@ -2121,13 +2144,15 @@ route("POST", "/api/send", async (req, res, body) => {
     throw httpError(404, "Empresa não encontrada.");
   }
   const info = planInfoOf(user);
-  // Mandar mensagem é só no plano pago (Pro, Ultra, Mega ou Master) ou para
-  // o administrador: o teste grátis só busca e acha leads, não envia nada
-  // (0 envios grátis). O bloqueio vem antes de qualquer checagem de
-  // telefone, para a resposta não revelar se a empresa tem telefone ou se
-  // é fixo.
+  // REVERSÃO TEMPORÁRIA (João, 2026-12-12): o teste grátis tem 10
+  // mensagens, contadas no servidor (send_log). Só bloqueia quando as 10
+  // acabarem (403 trial_messages_used). Quando a promoção acabar, voltar
+  // para o bloqueio plan_required aqui (teste grátis não envia nada).
   if (!info.active && user.is_admin !== 1) {
-    throw httpError(403, "Pra mandar mensagem, assine um plano.", "plan_required");
+    const trialSends = await trialSendsCount(user.id);
+    if (trialSends >= TRIAL_MESSAGES) {
+      throw httpError(403, "Você usou as 10 mensagens do teste grátis. Assine um plano para continuar mandando.", "trial_messages_used");
+    }
   }
   const lead = await get(
     "SELECT * FROM user_leads WHERE user_id = ? AND company_id = ?",
@@ -2166,8 +2191,9 @@ route("POST", "/api/send", async (req, res, body) => {
 route("GET", "/api/history", async (req, res) => {
   const { user } = await requireUser(req);
   const rows = await all("SELECT * FROM send_log WHERE user_id = ? ORDER BY id DESC LIMIT 100", [user.id]);
-  // No teste grátis o histórico também não mostra o número (conta que pagou
-  // e venceu ainda teria os envios antigos no histórico).
+  // REVERSÃO TEMPORÁRIA (2026-12-12): o histórico mostra o número também
+  // no teste grátis (canSeePhone devolve true); antes, uma conta que pagou
+  // e venceu ainda teria os envios antigos no histórico sem o número.
   const showPhone = canSeePhone(user);
   sendJson(res, 200, {
     entries: rows.map((r) => ({
