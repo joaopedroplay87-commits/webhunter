@@ -327,7 +327,7 @@ $("#auth-form").addEventListener("submit", async (e) => {
 const LEGAL = {
   termos: {
     title: "Termos de uso",
-    body: "O WebHunter é uma ferramenta de prospecção comercial: ele reúne empresas reais com telefone público e ajuda você a entrar em contato oferecendo seus serviços. Você é responsável pelas mensagens que envia e pelo respeito às regras do WhatsApp e à legislação (incluindo a LGPD e as regras contra spam). O teste grátis dá direito a 10 leads. Para ver o número do WhatsApp e mandar mensagens, é preciso assinar um plano. Os planos pagos duram 30 dias, são pagos uma única vez via Pix e não renovam sozinhos. O pagamento é feito no checkout da Cakto e o plano é liberado sozinho quando o pagamento é aprovado. Se a liberação demorar, o administrador pode confirmar o pagamento manualmente.",
+    body: "O WebHunter é uma ferramenta de prospecção comercial: ele reúne empresas reais com telefone público e ajuda você a entrar em contato oferecendo seus serviços. Você é responsável pelas mensagens que envia e pelo respeito às regras do WhatsApp e à legislação (incluindo a LGPD e as regras contra spam). O teste grátis dá direito a 10 leads e 10 mensagens no WhatsApp. Para mandar mais mensagens e continuar usando sem limite, é preciso assinar um plano. Os planos pagos duram 30 dias, são pagos uma única vez via Pix e não renovam sozinhos. O pagamento é feito no checkout da Cakto e o plano é liberado sozinho quando o pagamento é aprovado. Se a liberação demorar, o administrador pode confirmar o pagamento manualmente.",
   },
   privacidade: {
     title: "Política de privacidade",
@@ -492,7 +492,7 @@ function renderSidebarPlan() {
     el.innerHTML = `<p class="side-plan-kicker">Plano ${esc(planName(d.planTier))}</p><p class="side-plan-value">${d.companiesUsed}/${d.companiesLimit} empresas</p><div class="dv-bar"><span style="width:${pct}%"></span></div><p class="side-plan-sub">Restam ${Math.max(0, d.companiesRemaining)} no mês · ${d.sendsRemainingToday} envios hoje</p>`;
   } else {
     const pct = Math.min(100, Math.round((d.leadsUsed / d.leadsLimit) * 100));
-    el.innerHTML = `<p class="side-plan-kicker">Teste grátis</p><p class="side-plan-value">${d.leadsUsed}/${d.leadsLimit} leads</p><div class="dv-bar"><span style="width:${pct}%"></span></div><p class="side-plan-sub">Número e envio só no plano pago</p>`;
+    el.innerHTML = `<p class="side-plan-kicker">Teste grátis</p><p class="side-plan-value">${d.leadsUsed}/${d.leadsLimit} leads</p><div class="dv-bar"><span style="width:${pct}%"></span></div><p class="side-plan-sub">${user?.isAdmin ? `${d.sendsRemainingToday} envios hoje` : (d.messagesRemaining ?? 0) > 0 ? `Restam ${d.messagesRemaining} mensagens grátis` : "Mensagens do teste grátis usadas"}</p>`;
   }
 }
 
@@ -695,12 +695,12 @@ async function openApproach(company) {
   });
   const sendBtn = $("#ab-send");
   if (sendBtn) sendBtn.addEventListener("click", async () => {
-    // Mesmo fluxo do modal de envio: o bloqueio do teste aparece antes de
-    // qualquer coisa, e o servidor barra com plan_required antes de olhar
-    // o telefone — o número nunca é revelado no teste grátis.
+    // Mesmo fluxo do modal de envio: o bloqueio aparece antes de qualquer
+    // coisa quando as 10 mensagens do teste acabaram (canSend false), e o
+    // servidor barra com trial_messages_used quando a cota estourou.
     let canSend = true;
     try { canSend = (await api("/api/dashboard")).canSend !== false; } catch { /* o servidor barra na hora do envio */ }
-    if (!canSend) { openSendBlockedModal(); return; }
+    if (!canSend) { openSendBlockedModal("trial_used"); return; }
     try {
       const data = await post("/api/send", { companyId: company.id, message: area.value });
       closeModal();
@@ -708,7 +708,7 @@ async function openApproach(company) {
       toast("Envio registrado. O lead virou Contatado.");
       renderScreen();
     } catch (e) {
-      if (e.code === "plan_required") { openSendBlockedModal(); return; }
+      if (e.code === "plan_required" || e.code === "trial_messages_used") { openSendBlockedModal("trial_used"); return; }
       errEl.textContent = e.message;
       errEl.hidden = false;
     }
@@ -730,8 +730,9 @@ function leadPriority(c) {
 }
 
 function companyCard(c) {
-  // Número oculto: o servidor tira o telefone no teste grátis, mas mantém
-  // phoneKind — celular sem número na resposta é número pago, não ausência.
+  // REVERSÃO TEMPORÁRIA (2026-12-12): o servidor devolve o telefone também
+  // no teste grátis, então o botão "Chamar no WhatsApp" aparece direto; o
+  // cadeado só aparece quando a empresa não tem telefone de verdade.
   const numberHidden = (c.phoneKind === "mobile" || c.phoneKind === "landline") && !c.phone;
   const wa = c.phoneKind === "mobile"
     ? c.phone
@@ -858,14 +859,17 @@ function bindCompanyCards(companies, refresh) {
   );
 }
 
-// Bloqueio de envio do teste grátis: mandar mensagem é só no plano pago.
-// Mostra o motivo e o botão para os Planos (que abre a tela de pagamento).
-// kind "phone": o bloqueio é por ver o número (o número também é pago).
+// Bloqueio de envio: aparece quando as 10 mensagens do teste grátis
+// acabaram (kind "trial_used"). Mostra o motivo e o botão para os Planos
+// (que abre a tela de pagamento). kind "phone": bloqueio antigo, por ver o
+// número — o número não é mais bloqueado no teste (reversão temporária
+// 2026-12-12), o ramo fica guardado para a volta da regra antiga.
 function openSendBlockedModal(kind) {
   const phone = kind === "phone";
+  const trialUsed = kind === "trial_used";
   openModal(`
-    <h2 class="font-display" style="margin-top:0">${phone ? "Pra ver o número e mandar mensagem, assine um plano" : "Pra mandar mensagem, assine um plano"}</h2>
-    <p>${phone ? "No teste grátis você vê as empresas, mas o número do WhatsApp e o envio de mensagens são só para quem tem plano pago." : "No teste grátis você busca e acha as empresas, mas mandar mensagem no WhatsApp é só para quem tem plano pago."}</p>
+    <h2 class="font-display" style="margin-top:0">${trialUsed ? "Você usou as 10 mensagens do teste grátis" : phone ? "Pra ver o número e mandar mensagem, assine um plano" : "Pra mandar mensagem, assine um plano"}</h2>
+    <p>${trialUsed ? "O teste grátis tem 10 mensagens no WhatsApp. Para continuar mandando, assine um plano." : phone ? "No teste grátis você vê as empresas, mas o número do WhatsApp e o envio de mensagens são só para quem tem plano pago." : "No teste grátis você busca e acha as empresas, mas mandar mensagem no WhatsApp é só para quem tem plano pago."}</p>
     <div class="row">
       <button type="button" class="btn btn-ghost" data-close>Cancelar</button>
       <button type="button" class="btn btn-green" id="wa-plans">Ver planos</button>
@@ -878,10 +882,11 @@ async function openWhats(company) {
   if (!company) return;
   let templates = [];
   try { templates = (await api("/api/templates")).templates; } catch { /* sem modelos */ }
-  // Quem não pode mandar nem vê o formulário: o bloqueio aparece antes.
+  // Quem não pode mandar nem vê o formulário: o bloqueio aparece antes
+  // (só quando as 10 mensagens do teste acabaram).
   let canSend = true;
   try { canSend = (await api("/api/dashboard")).canSend !== false; } catch { /* o servidor barra na hora do envio */ }
-  if (!canSend) { openSendBlockedModal(); return; }
+  if (!canSend) { openSendBlockedModal("trial_used"); return; }
   const first = templates[0];
   openModal(`
     <h2 class="font-display" style="margin-top:0">Chamar ${esc(company.name)}</h2>
@@ -917,10 +922,10 @@ async function openWhats(company) {
       toast("Envio registrado. O lead virou Contatado.");
       renderScreen();
     } catch (e) {
-      // Se o plano venceu (ou a conta voltou ao teste) entre abrir o modal
-      // e apertar enviar, o servidor barra com plan_required: mostra o
-      // bloqueio com o botão para os Planos, em vez de só um erro.
-      if (e.code === "plan_required") { openSendBlockedModal(); return; }
+      // Se as 10 mensagens do teste acabaram (ou o plano venceu) entre abrir
+      // o modal e apertar enviar, o servidor barra com trial_messages_used:
+      // mostra o bloqueio com o botão para os Planos, em vez de só um erro.
+      if (e.code === "plan_required" || e.code === "trial_messages_used") { openSendBlockedModal("trial_used"); return; }
       errEl.textContent = e.message;
       errEl.hidden = false;
     }
@@ -1178,13 +1183,16 @@ async function screenHome() {
       <button type="button" class="btn btn-green" id="home-prompts" style="width:auto">Ver os 13 prompts</button>
     </section>`;
   const extraLeadsTxt = (d.extraLeads ?? 0) > 0 ? ` Mais <b>+${d.extraLeads}</b> ${d.extraLeads === 1 ? "lead extra" : "leads extras"} do Motor de Evolução.` : "";
+  const trialMessagesTxt = (d.messagesRemaining ?? -1) >= 0
+    ? `e <b>${Math.max(0, d.messagesRemaining)}</b> mensagens no teste grátis.${extraLeadsTxt} Para mandar sem limite, assine um plano.`
+    : `Como administrador, você pode mandar mensagens.${extraLeadsTxt}`;
   const planCard = d.plan === "active"
     ? `<section class="card"><p class="kicker">Seu plano</p><h2 class="font-display">Plano ${planName(d.planTier)} ativo</h2>
        <p>Seu acesso completo está liberado${d.planMaterial ? ", incluindo o material Como vender sites com IA" : ""}${d.planExpiresAt ? `, válido até <b>${new Date(d.planExpiresAt).toLocaleDateString("pt-BR")}</b>` : ""}.</p>
        <div class="dv-bar"><span style="width:${Math.min(100, Math.round((d.companiesUsed / d.companiesLimit) * 100))}%"></span></div>
        <p class="dv-usage-sub" style="margin-top:8px">Restam <b>${Math.max(0, d.companiesRemaining)}</b> empresas no seu plano (${d.companiesUsed}/${d.companiesLimit} no mês) e <b>${Math.max(0, d.sendsRemainingToday)}</b> envios hoje.${extraLeadsTxt}</p></section>`
     : `<section class="card"><p class="kicker">Seu plano</p><h2 class="font-display">Teste grátis</h2>
-       <p>Restam <b>${Math.max(0, d.leadsRemaining)}</b> leads com WhatsApp no teste grátis.${extraLeadsTxt} Para ver o número e mandar mensagens, assine um plano.</p>
+       <p>Restam <b>${Math.max(0, d.leadsRemaining)}</b> leads com WhatsApp ${trialMessagesTxt}</p>
        <div class="dv-bar"><span style="width:${Math.min(100, Math.round((d.leadsUsed / d.leadsLimit) * 100))}%"></span></div>
        <button type="button" class="btn btn-green" id="home-pix" style="margin-top:14px">Liberar acesso completo com Pix</button></section>`;
   const paymentCard = pending
@@ -1303,9 +1311,9 @@ async function screenHome() {
     </section>`;
   // Contadores de uso ("Limite do plano atual", estilo DevLeads), todos com
   // números reais do servidor: teste grátis mostra leads X/10 e mensagens
-  // (0, só no plano pago — ou X/200 para o admin, que pode enviar); plano
-  // pago mostra empresas reveladas no mês (X/150, X/400, X/800 ou X/1.200),
-  // envios de hoje e o total de leads encontrados.
+  // enviadas X/10 (ou o aviso quando as 10 acabaram); plano pago mostra
+  // empresas reveladas no mês (X/150, X/400, X/800 ou X/1.200), envios de
+  // hoje e o total de leads encontrados.
   const usageRows = d.plan === "active"
     ? `
       <div class="dv-usage-row"><div class="dv-usage-head"><span class="dv-usage-label">Empresas no plano</span><span class="dv-usage-value">${d.companiesUsed}/${d.companiesLimit}</span></div><div class="dv-bar"><span style="width:${Math.min(100, Math.round((d.companiesUsed / d.companiesLimit) * 100))}%"></span></div></div>
@@ -1314,8 +1322,10 @@ async function screenHome() {
     : `
       <div class="dv-usage-row"><div class="dv-usage-head"><span class="dv-usage-label">Leads com WhatsApp</span><span class="dv-usage-value">${d.leadsUsed}/${d.leadsLimit}</span></div><div class="dv-bar"><span style="width:${Math.min(100, Math.round((d.leadsUsed / d.leadsLimit) * 100))}%"></span></div></div>
       ${d.canSend
-        ? `<div class="dv-usage-row"><div class="dv-usage-head"><span class="dv-usage-label">Envios hoje</span><span class="dv-usage-value">${d.sentToday}/${d.sendLimitPerDay}</span></div><div class="dv-bar"><span style="width:${Math.min(100, Math.round((d.sentToday / d.sendLimitPerDay) * 100))}%"></span></div></div>`
-        : `<div class="dv-usage-row"><div class="dv-usage-head"><span class="dv-usage-label">Mensagens enviadas hoje</span><span class="dv-usage-value">${d.sentToday}</span></div><p class="dv-usage-sub">Só no plano pago</p></div>`}`;
+        ? user?.isAdmin
+          ? `<div class="dv-usage-row"><div class="dv-usage-head"><span class="dv-usage-label">Envios hoje</span><span class="dv-usage-value">${d.sentToday}/${d.sendLimitPerDay}</span></div><div class="dv-bar"><span style="width:${Math.min(100, Math.round((d.sentToday / d.sendLimitPerDay) * 100))}%"></span></div></div>`
+          : `<div class="dv-usage-row"><div class="dv-usage-head"><span class="dv-usage-label">Mensagens do teste grátis</span><span class="dv-usage-value">${d.sentTotal}/10</span></div><div class="dv-bar"><span style="width:${Math.min(100, Math.round((d.sentTotal / 10) * 100))}%"></span></div></div>`
+        : `<div class="dv-usage-row"><div class="dv-usage-head"><span class="dv-usage-label">Mensagens enviadas</span><span class="dv-usage-value">${d.sentTotal}</span></div><p class="dv-usage-sub">Você usou as 10 mensagens do teste grátis. Assine um plano para continuar mandando.</p></div>`}`;
   const usageCard = `
     <section class="card dv-card">
       <p class="dv-kicker">Limite do plano atual</p>
@@ -1345,7 +1355,7 @@ async function screenHome() {
       <div class="stat-cards">
         <div class="stat-card"><div class="stat-label">${IC.users} Total de leads</div><div class="stat-num">${d.discoveredCount}</div><div class="stat-sub">encontrados por você</div></div>
         <div class="stat-card"><div class="stat-label">${IC.users} Novos leads</div><div class="stat-num">${d.newLeads7d >= 200 ? "200+" : d.newLeads7d}</div><div class="stat-sub">últimos 7 dias</div></div>
-        <div class="stat-card"><div class="stat-label">${IC.mail} Mensagens enviadas</div><div class="stat-num">${d.sentTotal}</div><div class="stat-sub">${d.sentToday} hoje · ${d.plan === "active" ? "limite 200" : "só no plano pago"}</div></div>
+        <div class="stat-card"><div class="stat-label">${IC.mail} Mensagens enviadas</div><div class="stat-num">${d.sentTotal}</div><div class="stat-sub">${d.sentToday} hoje · ${d.plan === "active" || (d.messagesRemaining ?? -1) < 0 ? "limite 200" : (d.messagesRemaining ?? 0) > 0 ? `restam ${d.messagesRemaining} no teste grátis` : "teste grátis usado"}</div></div>
       </div>
       <p class="small muted" style="margin-bottom:0">Nenhuma mensagem saindo agora. Os envios são manuais, pelo seu WhatsApp.</p>
     </section>
@@ -2151,8 +2161,9 @@ function openCrmAddLead(refresh) {
 }
 
 // Painel de detalhe do lead: modal lateral no PC, modal comum no celular.
-// O telefone nunca aparece no teste grátis: o servidor tira o número da
-// resposta e o painel mostra o cadeado, igual ao cartão do lead.
+// REVERSÃO TEMPORÁRIA (2026-12-12): o servidor devolve o número também no
+// teste grátis, então o painel mostra o telefone e o botão de chamar; o
+// cadeado só aparece quando a empresa não tem telefone de verdade.
 async function openCrmDetail(company, refresh) {
   if (!company) return;
   const phoneBlock = company.phoneKind === "mobile"
@@ -2510,7 +2521,7 @@ async function screenPrompts() {
 }
 const GUIDE_STEPS = [
   { title: "Busque empresas", text: "Em Buscar, filtre por cidade, segmento e situação do site. Deixe Sem site e Site fraco para focar em quem precisa de um site novo." },
-  { title: "Chame no WhatsApp", text: "Toque em Chamar no WhatsApp no cartão da empresa (só no plano pago). Abre o WhatsApp real dela com sua mensagem pronta, escrita como pessoa de verdade." },
+  { title: "Chame no WhatsApp", text: "Toque em Chamar no WhatsApp no cartão da empresa. Abre o WhatsApp real dela com sua mensagem pronta, escrita como pessoa de verdade." },
   { title: "Acompanhe o status", text: "Depois do envio o lead vira Contatado sozinho. Atualize para Respondeu, Interessado ou Fechado conforme a conversa andar, direto no cartão." },
   { title: "Feche e entregue", text: "Quando fechar, use os Prompts de sites para gerar o site do cliente e marque o lead como Fechado." },
 ];
@@ -2705,7 +2716,7 @@ async function openPix() {
     } else {
       inner = `
         <h2 class="font-display" style="margin-top:0">Pagamento</h2>
-        ${dash.leadsRemaining >= 0 ? `<div class="card" style="border-color:#fbbf24"><h3 class="font-display" style="margin:0 0 4px">Teste grátis</h3><p class="small" style="margin:0">Restam ${dash.leadsRemaining} leads com WhatsApp no teste grátis. Para ver o número e mandar mensagens, assine um plano.</p></div>` : ""}
+        ${dash.leadsRemaining >= 0 ? `<div class="card" style="border-color:#fbbf24"><h3 class="font-display" style="margin:0 0 4px">Teste grátis</h3><p class="small" style="margin:0">Restam ${dash.leadsRemaining} leads com WhatsApp e ${Math.max(0, dash.messagesRemaining ?? 0)} mensagens no teste grátis. Para mandar sem limite, assine um plano.</p></div>` : ""}
         <div class="card" style="margin-top:12px">
           <h3 class="font-display" style="margin:0 0 6px">Plano ${planNameLabel}</h3>
           <ul class="small" style="margin:0;padding-left:18px">${benefits().map((b) => `<li>${esc(b)}</li>`).join("")}</ul>
