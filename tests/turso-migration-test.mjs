@@ -13,9 +13,11 @@
 //  5. os filtros do dashboard continuam com as listas completas (85
 //     segmentos, 277 cidades);
 //  6. Meus leads/CRM: só revelados em onlyDiscovered, revelados OU
-//     importados em onlyLeads; o número fica escondido no teste grátis
-//     (phone null, phoneKind mobile) e aparece para o admin;
-//  7. o envio no teste grátis dá 403 plan_required;
+//     importados em onlyLeads; REVERSÃO TEMPORÁRIA (2026-12-12): o número
+//     aparece no teste grátis (phone com o número real) e para o admin;
+//  7. REVERSÃO TEMPORÁRIA (2026-12-12): o teste grátis manda até 10
+//     mensagens (a 1ª passa e o dashboard conta, a 11ª dá 403
+//     trial_messages_used);
 //  8. a missão "Monte uma lista utilizável" progride com a busca (10/10);
 //  9. o rate limit de cadastro (5/hora por IP) funciona no Turso.
 //
@@ -146,9 +148,9 @@ try {
   const sortedNames = [...names].sort((a, b) => a.localeCompare(b));
   check("ordenação: Nome A-Z vem ordenado do servidor", names.length === 10 && names.every((n, i) => n === sortedNames[i]), `nomes=${names.slice(0, 3).join(" | ")}`);
 
-  // --- 6. número escondido no teste, visível para o admin ---
+  // --- 6. número visível no teste (reversão temporária) e no admin ---
   const mineB = await req("GET", "/api/companies?onlyDiscovered=1&limit=500", { token: tokenB });
-  check("teste grátis: número escondido (phone null, phoneKind mobile)", (mineB.json?.companies ?? []).length === 10 && (mineB.json?.companies ?? []).every((c) => c.phone === null && c.phoneKind === "mobile"));
+  check("teste grátis: número aparece (phone com o número, phoneKind mobile)", (mineB.json?.companies ?? []).length === 10 && (mineB.json?.companies ?? []).every((c) => typeof c.phone === "string" && c.phone.length > 0 && c.phoneKind === "mobile"));
   const searchA = await req("POST", "/api/search", {
     token: tokenA,
     body: { city: "Belo Horizonte", state: "MG", segments: ["Barbearia"] },
@@ -157,10 +159,21 @@ try {
   const mineA = await req("GET", "/api/companies?onlyDiscovered=1&limit=500", { token: tokenA });
   check("admin: número aparece na resposta", (mineA.json?.companies ?? []).length === 10 && (mineA.json?.companies ?? []).every((c) => typeof c.phone === "string" && c.phone.length > 0));
 
-  // --- 7. envio bloqueado no teste grátis ---
-  const leadId = mineB.json.companies[0].id;
-  const send = await req("POST", "/api/send", { token: tokenB, body: { companyId: leadId, message: "Oi, tudo bem? Vi que vocês ainda não têm site." } });
-  check("bloqueio: envio no teste dá 403 plan_required", send.status === 403 && send.json?.code === "plan_required", `status=${send.status} code=${send.json?.code}`);
+  // --- 7. envio no teste grátis: 10 mensagens, a 11ª bloqueia ---
+  // REVERSÃO TEMPORÁRIA (2026-12-12): o teste manda até 10 mensagens.
+  const leadIds = mineB.json.companies.map((c) => c.id);
+  const send1 = await req("POST", "/api/send", { token: tokenB, body: { companyId: leadIds[0], message: "Oi, tudo bem? Vi que vocês ainda não têm site." } });
+  check("teste grátis: 1º envio passa (200 + waUrl)", send1.status === 200 && typeof send1.json?.waUrl === "string" && send1.json.waUrl.startsWith("https://wa.me/"), `status=${send1.status}`);
+  const dashAfter1 = await req("GET", "/api/dashboard", { token: tokenB });
+  check("teste grátis: depois de 1 envio, restam 9 mensagens e canSend true", dashAfter1.json?.messagesRemaining === 9 && dashAfter1.json?.canSend === true, `messagesRemaining=${dashAfter1.json?.messagesRemaining} canSend=${dashAfter1.json?.canSend}`);
+  let extraOk = 0;
+  for (let i = 1; i < 10; i++) {
+    const r = await req("POST", "/api/send", { token: tokenB, body: { companyId: leadIds[i], message: "Oi, tudo bem? Vi que vocês ainda não têm site." } });
+    if (r.status === 200) extraOk++;
+  }
+  check("teste grátis: envios 2 a 10 passam", extraOk === 9, `ok=${extraOk}`);
+  const send11 = await req("POST", "/api/send", { token: tokenB, body: { companyId: leadIds[0], message: "Oi, de novo." } });
+  check("teste grátis: 11º envio dá 403 trial_messages_used", send11.status === 403 && send11.json?.code === "trial_messages_used", `status=${send11.status} code=${send11.json?.code}`);
 
   // --- 8. importada aparece no CRM, não em Meus leads ---
   const imp = await req("POST", "/api/import", {
@@ -197,11 +210,12 @@ try {
   });
   check("rate limit: 6º cadastro do mesmo IP dá 429", sixth.status === 429, `status=${sixth.status}`);
 
-  // --- 11. dashboard do teste grátis depois da busca ---
+  // --- 11. dashboard do teste grátis depois da busca e dos 10 envios ---
   const dashB = await req("GET", "/api/dashboard", { token: tokenB });
   check("dashboard: teste usou 10/10 leads", dashB.json?.leadsUsed === 10 && dashB.json?.leadsRemaining === 0, `used=${dashB.json?.leadsUsed} remaining=${dashB.json?.leadsRemaining}`);
   check("dashboard: 10 leads descobertos", dashB.json?.discoveredCount === 10, `discovered=${dashB.json?.discoveredCount}`);
-  check("dashboard: não pode mandar (canSend false)", dashB.json?.canSend === false, `canSend=${dashB.json?.canSend}`);
+  check("dashboard: 10 mensagens enviadas no teste", dashB.json?.sentTotal === 10, `sentTotal=${dashB.json?.sentTotal}`);
+  check("dashboard: depois das 10 mensagens, canSend false e messagesRemaining 0", dashB.json?.canSend === false && dashB.json?.messagesRemaining === 0, `canSend=${dashB.json?.canSend} messagesRemaining=${dashB.json?.messagesRemaining}`);
 } catch (e) {
   failures++;
   console.log(`FAIL  exceção no teste — ${e && e.message ? e.message : e}`);
