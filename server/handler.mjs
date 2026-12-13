@@ -303,10 +303,17 @@ function canonicalSegment(name, segMap) {
 
 // ---------- motor de evolução: missões, créditos e leads extras ----------
 // O usuário completa missões do dia a dia e ganha créditos; cada 3
-// créditos viram 1 lead extra, que soma à cota (teste grátis ou plano
-// pago) sem furar as outras regras. Teto de 9 créditos por dia e 20 por
-// mês. Missões: "lista" (revelar 10 empresas com celular num dia, +3) e
-// "funil" (5 mudanças de etapa ou leads adicionados num dia, +6).
+// créditos viram 1 lead extra, que soma à cota do PLANO PAGO sem furar as
+// outras regras. Teto de 9 créditos por dia e 20 por mês. Missões:
+// "lista" (revelar 10 empresas com celular num dia, +3) e "funil" (5
+// mudanças de etapa ou leads adicionados num dia, +6).
+// TESTE GRÁTIS: 10 leads cravado (decisão do João, 2026-12-13) — conta em
+// teste grátis NÃO ganha nem usa leads extras do Motor (nem das missões,
+// nem do bônus de feedback). A trava é no servidor, em três lugares:
+// checkMissions não concede nem converte, a busca/prévia contam extra = 0
+// e o dashboard devolve extraLeads = 0. O que já estiver gravado na linha
+// de evolução da conta continua lá, mas não vale no teste — só passa a
+// valer se a conta assinar um plano.
 const EVOLUTION_DAY_CREDITS_LIMIT = 9;
 const EVOLUTION_MONTH_CREDITS_LIMIT = 20;
 const EVOLUTION_CREDITS_PER_EXTRA_LEAD = 3;
@@ -391,6 +398,15 @@ async function checkMissions(user) {
     progress: Math.min(progressById[m.id], m.target),
     done: progressById[m.id] >= m.target,
   }));
+  // Teste grátis: 10 leads cravado (decisão do João, 2026-12-13) — o Motor
+  // não concede créditos nem converte em leads extras para contas em teste
+  // grátis. O progresso das missões continua sendo calculado, mas nada é
+  // concedido nem convertido. Planos pagos e admin continuam como antes.
+  const info = planInfoOf(user);
+  if (!info.active && user.is_admin !== 1) {
+    await saveEvolution(row);
+    return { row, missions, locked: true };
+  }
   for (const m of missions) {
     if (!m.done) continue;
     const already = await get(
@@ -1578,7 +1594,8 @@ route("GET", "/api/dashboard", async (req, res) => {
     cities: cityRows.map((r) => ({ name: r.city, state: r.state })),
     // Motor de Evolução: leads extras já ganhos e ainda não usados. A tela
     // do Início mostra "+X leads extras" junto ao saldo quando há algum.
-    extraLeads: (await getEvolution(user.id)).extra_leads ?? 0,
+    // No teste grátis o saldo é 0 aqui (o teste é 10 leads cravado).
+    extraLeads: isTrial && user.is_admin !== 1 ? 0 : (await getEvolution(user.id)).extra_leads ?? 0,
   });
 });
 
@@ -1588,15 +1605,19 @@ route("GET", "/api/dashboard", async (req, res) => {
 // já aparece concedida aqui.
 route("GET", "/api/evolution", async (req, res) => {
   const { user } = await requireUser(req);
-  const { row, missions } = await checkMissions(user);
+  const { row, missions, locked } = await checkMissions(user);
+  // No teste grátis o Motor fica travado (locked): os saldos vêm zerados
+  // aqui (o que estiver gravado no banco não vale no teste) e a tela
+  // mostra a seção como benefício do plano pago.
   sendJson(res, 200, {
-    credits: row.credits ?? 0,
-    extraLeads: row.extra_leads ?? 0,
-    creditsToday: row.credits_earned_today ?? 0,
+    credits: locked ? 0 : row.credits ?? 0,
+    extraLeads: locked ? 0 : row.extra_leads ?? 0,
+    creditsToday: locked ? 0 : row.credits_earned_today ?? 0,
     creditsTodayLimit: EVOLUTION_DAY_CREDITS_LIMIT,
-    creditsMonth: row.credits_earned_month ?? 0,
+    creditsMonth: locked ? 0 : row.credits_earned_month ?? 0,
     creditsMonthLimit: EVOLUTION_MONTH_CREDITS_LIMIT,
-    feedbackBonusGranted: row.feedback_bonus_granted === 1,
+    feedbackBonusGranted: locked ? false : row.feedback_bonus_granted === 1,
+    locked: locked === true,
     missions,
   });
 });
@@ -1738,9 +1759,10 @@ route("POST", "/api/search-preview", async (req, res, body) => {
   const isTrial = !info.active;
   const isAdmin = user.is_admin === 1;
   const discoveredCount = await countDiscoveredMobile(user.id);
-  // Motor de Evolução: os leads extras SOMAM à cota (não furam as outras
-  // regras) e a prévia não consome nada. O administrador não tem teto.
-  const extraLeads = isAdmin ? 0 : ((await getEvolution(user.id)).extra_leads ?? 0);
+  // Motor de Evolução: os leads extras SOMAM à cota do plano pago (não
+  // furam as outras regras) e a prévia não consome nada. No teste grátis
+  // o extra é 0 (o teste é 10 leads cravado). O administrador não tem teto.
+  const extraLeads = isAdmin || isTrial ? 0 : ((await getEvolution(user.id)).extra_leads ?? 0);
   let allowed = 10;
   if (isTrial && !isAdmin) allowed = Math.min(allowed, Math.max(0, TRIAL_LEADS - discoveredCount) + extraLeads);
   // Plano pago: a cota é mensal, de empresas com WhatsApp reveladas no
@@ -1801,9 +1823,10 @@ route("POST", "/api/search", async (req, res, body) => {
   const isTrial = !info.active;
   const isAdmin = user.is_admin === 1;
   const discoveredCount = await countDiscoveredMobile(user.id);
-  // Motor de Evolução: os leads extras SOMAM à cota (teste grátis ou
-  // plano pago). O administrador não tem teto e não usa extras.
-  const evo = isAdmin ? null : await getEvolution(user.id);
+  // Motor de Evolução: os leads extras SOMAM à cota do plano pago. No
+  // teste grátis o extra é 0 (o teste é 10 leads cravado, decisão
+  // 2026-12-13). O administrador não tem teto e não usa extras.
+  const evo = isAdmin || isTrial ? null : await getEvolution(user.id);
   const extraLeads = evo?.extra_leads ?? 0;
   let allowed = limit;
   let cappedByTrial = false;
@@ -2577,7 +2600,12 @@ route("POST", "/api/feedback", async (req, res, body) => {
   );
   // Bônus de feedback do Motor de Evolução: um feedback de verdade (20 ou
   // mais caracteres) libera +10 leads extras, uma única vez por conta.
-  if (text.length >= FEEDBACK_BONUS_MIN_CHARS) {
+  // No teste grátis o bônus não vale (o teste é 10 leads cravado, decisão
+  // 2026-12-13): o feedback é registrado do mesmo jeito, mas nada é
+  // concedido — nem o marcador, para a conta poder ganhar depois que
+  // assinar um plano.
+  const isTrial = !planInfoOf(user).active && user.is_admin !== 1;
+  if (text.length >= FEEDBACK_BONUS_MIN_CHARS && !isTrial) {
     const evo = await getEvolution(user.id);
     if (evo.feedback_bonus_granted !== 1) {
       await run(
