@@ -32,11 +32,11 @@ const TRIAL_LEADS = 10;
 // 0 mensagens + número escondido: apagar TRIAL_MESSAGES, voltar canSeePhone
 // para só plano pago ativo/admin e o bloqueio plan_required no /api/send.
 const TRIAL_MESSAGES = 10;
-const PLAN_TOTAL_CENTS = { pro: 1990, ultra: 3490, mega: 5990, master: 9990 };
+const PLAN_TOTAL_CENTS = { pro: 1900, ultra: 3490, mega: 5990, master: 9990 };
 const MATERIAL_CENTS = 1000;
 
 // Planos pagos (4, copiando o modelo do DevLeads com preços mais baixos):
-// Pro R$ 19,90 = 150 empresas/mês, Ultra R$ 34,90 = 400, Mega R$ 59,90 =
+// Pro R$ 19,00 = 150 empresas/mês, Ultra R$ 34,90 = 400, Mega R$ 59,90 =
 // 800, Master R$ 99,90 = 1.200. Valem 30 dias a partir da liberação.
 // Dentro da validade, o limite é de empresas com WhatsApp reveladas no
 // período do plano, e cada envio conta 1 no limite de 200 envios por dia,
@@ -2951,6 +2951,8 @@ function kiwifyPlanOf(body, settings) {
   if (amount !== null) {
     const cents = amount >= 100 ? Math.round(amount) : Math.round(amount * 100);
     const byAmount = {
+      1900: { tier: "pro", material: false },
+      2890: { tier: "pro", material: true },
       1990: { tier: "pro", material: false },
       2990: { tier: "pro", material: true },
       3490: { tier: "ultra", material: false },
@@ -3329,6 +3331,8 @@ function caktoPlanOf(data, settings) {
   if (amount !== null) {
     const cents = amount >= 100 ? Math.round(amount) : Math.round(amount * 100);
     const byAmount = {
+      1900: { tier: "pro", material: false },
+      2890: { tier: "pro", material: true },
       1990: { tier: "pro", material: false },
       2990: { tier: "pro", material: true },
       3490: { tier: "ultra", material: false },
