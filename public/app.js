@@ -1235,7 +1235,15 @@ async function screenHome() {
     </section>`;
   // Motor de Evolução (começa expandido): missões do dia que devolvem
   // capacidade — cada 3 créditos viram 1 lead extra, somando à cota.
-  const evolutionCard = evo ? `
+  // No teste grátis a seção aparece travada (o teste é 10 leads cravado,
+  // decisão 2026-12-13): sem missões nem promessa de extra, só o convite
+  // para ver os planos.
+  const evolutionCard = !evo ? "" : evo.locked ? `
+    <section class="card dv-card">
+      <span><span class="dv-kicker">Motor de Evolução · só no plano pago</span><span class="font-display dv-title" style="display:block">Prospecção que devolve capacidade</span></span>
+      <p class="dv-progress">No teste grátis o limite é 10 leads, sem extras. Quem assina um plano completa missões do dia e ganha leads extras: cada 3 créditos viram 1 lead a mais na cota.</p>
+      <button type="button" class="btn btn-green" id="evo-plans" style="width:auto">Ver planos →</button>
+    </section>` : `
     <section class="card dv-card">
       <button type="button" class="dv-evo-toggle" id="evo-toggle" aria-expanded="true">
         <span><span class="dv-kicker">Motor de Evolução</span><span class="font-display dv-title" style="display:block">Prospecção que devolve capacidade</span></span>
@@ -1252,7 +1260,7 @@ async function screenHome() {
         <p class="dv-usage-sub" style="margin-top:10px">Limites: ${evo.creditsToday}/${evo.creditsTodayLimit} créditos hoje · ${evo.creditsMonth}/${evo.creditsMonthLimit} créditos no mês.</p>
         <p class="dv-usage-sub">${evo.feedbackBonusGranted ? "Bônus de feedback liberado: +10 leads extras." : "Bônus de feedback: mande um feedback com 20 ou mais caracteres e ganhe +10 leads extras, uma única vez."}</p>
       </div>
-    </section>` : "";
+    </section>`;
   // Faixa "Sua abordagem está pronta": só quando há lead E a abordagem
   // já está pronta (passo 2). O botão abre o modal de abordagem dele de
   // verdade — o modal respeita o bloqueio do teste (sem número, sem envio).
@@ -1393,6 +1401,8 @@ async function screenHome() {
     evoToggle.setAttribute("aria-expanded", String(open));
     if (chev) chev.textContent = open ? "▾" : "▸";
   });
+  const evoPlans = $("#evo-plans");
+  if (evoPlans) evoPlans.addEventListener("click", () => go("planos"));
   const homePipeline = $("#home-pipeline");
   if (homePipeline) homePipeline.addEventListener("click", () => go("crm"));
   const homeResume = $("#home-resume");
