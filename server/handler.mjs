@@ -3197,14 +3197,15 @@ async function saveCaktoSettings(s) {
   }
 }
 
-// Mega e Master ainda não têm produto na Cakto (criar produto na Cakto):
-// quando existirem, colar aqui os links de checkout dos produtos (ou
-// cadastrar nas configurações do admin) e o botão "Em breve" some
-// sozinho. Enquanto estiver vazio, o checkout do plano devolve "Em breve".
-const CAKTO_URL_MEGA = "";
-const CAKTO_URL_MEGA_KIT = "";
-const CAKTO_URL_MASTER = "";
-const CAKTO_URL_MASTER_KIT = "";
+// Mega e Master criados na Cakto em 2026-12-13 (João aprovou): produtos
+// "WebHunter Mega" R$ 59,90, "WebHunter Mega + kit" R$ 69,90, "WebHunter
+// Master" R$ 99,90 e "WebHunter Master + kit" R$ 109,90, com o kit como
+// order bump no Mega e no Master, todos no webhook "WebHunter". O webhook
+// identifica o plano pelo nome do produto e pelo valor (caktoPlanOf).
+const CAKTO_URL_MEGA = "https://pay.cakto.com.br/75fuw22_1461350";
+const CAKTO_URL_MEGA_KIT = "https://pay.cakto.com.br/c4g66i7_1461367";
+const CAKTO_URL_MASTER = "https://pay.cakto.com.br/33vyh8w_1461374";
+const CAKTO_URL_MASTER_KIT = "https://pay.cakto.com.br/cjigeiz_1461388";
 
 // Link de checkout da Cakto para o plano escolhido, com os dados da conta
 // pré-preenchidos (parâmetros documentados: email, name) e o id do usuário
