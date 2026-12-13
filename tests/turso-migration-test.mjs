@@ -18,7 +18,10 @@
 //  7. REVERSÃO TEMPORÁRIA (2026-12-12): o teste grátis manda até 10
 //     mensagens (a 1ª passa e o dashboard conta, a 11ª dá 403
 //     trial_messages_used);
-//  8. a missão "Monte uma lista utilizável" progride com a busca (10/10);
+//  8. no teste grátis a missão "Monte uma lista utilizável" completa 10/10
+//     mas NÃO dá lead extra (o teste é 10 cravado, decisão 2026-12-13), o
+//     feedback não dá +10 e a 2ª busca volta vazia; no plano pago o Motor
+//     continua dando +1 da missão e +10 do feedback;
 //  9. o rate limit de cadastro (5/hora por IP) funciona no Turso.
 //
 // Uso: node tests/turso-migration-test.mjs   (a partir de standalone/)
@@ -187,13 +190,48 @@ try {
   const mineB2 = await req("GET", "/api/companies?onlyDiscovered=1&limit=500", { token: tokenB });
   check("Meus leads: importada sem revelar não aparece", mineB2.json?.total === 10 && !(mineB2.json?.companies ?? []).some((c) => c.name === "Empresa Importada Teste"));
 
-  // --- 9. missão do Motor de Evolução progride com a busca ---
+  // --- 9. Motor de Evolução no teste grátis: 10 leads cravado, sem extra ---
+  // (decisão 2026-12-13: a missão "lista" completa 10/10, mas não concede
+  // créditos nem lead extra no teste; o feedback também não dá +10; a 2ª
+  // busca volta vazia.)
   const evo = await req("GET", "/api/evolution", { token: tokenB });
   const lista = (evo.json?.missions ?? []).find((m) => m.id === "lista");
   check("evolução: missão 'lista' com 10/10 depois da busca", lista?.progress === 10 && lista?.done === true, `progress=${lista?.progress} done=${lista?.done}`);
-  check("evolução: 3 créditos viraram 1 lead extra", evo.json?.extraLeads === 1, `extraLeads=${evo.json?.extraLeads}`);
+  check("evolução: teste grátis não ganha lead extra da missão", evo.json?.extraLeads === 0 && evo.json?.credits === 0, `extraLeads=${evo.json?.extraLeads} credits=${evo.json?.credits}`);
+  check("evolução: Motor travado no teste grátis", evo.json?.locked === true, `locked=${evo.json?.locked}`);
+  const fbTrial = await req("POST", "/api/feedback", { token: tokenB, body: { body: "Gostei do app, achei os leads bons de verdade." } });
+  check("evolução: feedback no teste é aceito (200)", fbTrial.status === 200, `status=${fbTrial.status}`);
+  const evoAfterFb = await req("GET", "/api/evolution", { token: tokenB });
+  check("evolução: feedback não dá +10 leads no teste grátis", evoAfterFb.json?.extraLeads === 0 && evoAfterFb.json?.feedbackBonusGranted === false, `extraLeads=${evoAfterFb.json?.extraLeads} bonus=${evoAfterFb.json?.feedbackBonusGranted}`);
+  // Segunda busca no teste: a cota acabou (10/10) e não há extras — a
+  // busca volta vazia, sem revelar mais nenhum número.
+  const search2 = await req("POST", "/api/search", { token: tokenB, body: { city: "São Paulo", state: "SP", segments: ["Pizzaria"] } });
+  check("teste grátis: 2ª busca depois dos 10 não revela nada", search2.status === 200 && search2.json?.found?.length === 0 && search2.json?.cappedByTrial === true, `status=${search2.status} found=${search2.json?.found?.length} capped=${search2.json?.cappedByTrial}`);
+  const preview2 = await req("POST", "/api/search-preview", { token: tokenB, body: { city: "São Paulo", state: "SP", segments: ["Pizzaria"] } });
+  check("teste grátis: prévia depois dos 10 acha 0 para encontrar", preview2.status === 200 && preview2.json?.wouldFind === 0, `wouldFind=${preview2.json?.wouldFind}`);
+  const dashB2 = await req("GET", "/api/dashboard", { token: tokenB });
+  check("dashboard: teste grátis mostra 0 leads extras", dashB2.json?.extraLeads === 0, `extraLeads=${dashB2.json?.extraLeads}`);
 
-  // --- 10. rate limit de cadastro funciona no Turso ---
+  // --- 10. Motor de Evolução no plano pago continua funcionando ---
+  const regC = await register("Usuário Pago", "pago@exemplo.local");
+  check("plano pago: terceira conta cria com token", regC.status === 200 && !!regC.json?.token, `status=${regC.status}`);
+  const tokenC = regC.json?.token;
+  const meC = await req("GET", "/api/me", { token: tokenC });
+  // Liberação manual do Pro pelo admin, como no painel.
+  const actC = await req("POST", `/api/admin/users/${meC.json?.user?.id}/activate`, { token: tokenA, body: { tier: "pro" } });
+  check("plano pago: admin libera o Pro", actC.status === 200, `status=${actC.status}`);
+  const searchC = await req("POST", "/api/search", { token: tokenC, body: { city: "Belo Horizonte", state: "MG", segments: ["Barbearia"] } });
+  check("plano pago: busca encontra 10 leads", searchC.status === 200 && searchC.json?.found?.length === 10, `found=${searchC.json?.found?.length}`);
+  const evoC = await req("GET", "/api/evolution", { token: tokenC });
+  check("plano pago: missão 'lista' virou 1 lead extra", evoC.json?.extraLeads === 1 && evoC.json?.locked !== true, `extraLeads=${evoC.json?.extraLeads} locked=${evoC.json?.locked}`);
+  const fbC = await req("POST", "/api/feedback", { token: tokenC, body: { body: "Muito bom, achei 10 barbearias sem site em BH." } });
+  check("plano pago: feedback aceito (200)", fbC.status === 200, `status=${fbC.status}`);
+  const evoC2 = await req("GET", "/api/evolution", { token: tokenC });
+  check("plano pago: feedback dá +10 leads (total 11 extras)", evoC2.json?.extraLeads === 11, `extraLeads=${evoC2.json?.extraLeads}`);
+  const dashC = await req("GET", "/api/dashboard", { token: tokenC });
+  check("plano pago: dashboard mostra os 11 extras", dashC.json?.extraLeads === 11, `extraLeads=${dashC.json?.extraLeads}`);
+
+  // --- 11. rate limit de cadastro funciona no Turso ---
   const IP_D = "203.0.113.9";
   let okCount = 0;
   for (let i = 1; i <= 5; i++) {
@@ -210,7 +248,7 @@ try {
   });
   check("rate limit: 6º cadastro do mesmo IP dá 429", sixth.status === 429, `status=${sixth.status}`);
 
-  // --- 11. dashboard do teste grátis depois da busca e dos 10 envios ---
+  // --- 12. dashboard do teste grátis depois da busca e dos 10 envios ---
   const dashB = await req("GET", "/api/dashboard", { token: tokenB });
   check("dashboard: teste usou 10/10 leads", dashB.json?.leadsUsed === 10 && dashB.json?.leadsRemaining === 0, `used=${dashB.json?.leadsUsed} remaining=${dashB.json?.leadsRemaining}`);
   check("dashboard: 10 leads descobertos", dashB.json?.discoveredCount === 10, `discovered=${dashB.json?.discoveredCount}`);
