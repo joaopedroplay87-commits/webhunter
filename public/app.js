@@ -2700,12 +2700,12 @@ async function openPix() {
           <b>Ultra</b> <span class="chip green">Recomendado</span><span class="price">${brl(PLAN_PRICES.ultra)}</span>
           <span class="small">400 empresas por mês · 200 envios por dia</span>
         </button>
-        <button type="button" class="plan" data-tier="mega" disabled>
-          <b>Mega</b> <span class="chip">Em breve</span><span class="price">${brl(PLAN_PRICES.mega)}</span>
+        <button type="button" class="plan ${tier === "mega" ? "on" : ""}" data-tier="mega">
+          <b>Mega</b><span class="price">${brl(PLAN_PRICES.mega)}</span>
           <span class="small">800 empresas por mês · 200 envios por dia</span>
         </button>
-        <button type="button" class="plan" data-tier="master" disabled>
-          <b>Master</b> <span class="chip">Em breve</span><span class="price">${brl(PLAN_PRICES.master)}</span>
+        <button type="button" class="plan ${tier === "master" ? "on" : ""}" data-tier="master">
+          <b>Master</b><span class="price">${brl(PLAN_PRICES.master)}</span>
           <span class="small">1.200 empresas por mês · 200 envios por dia</span>
         </button>
         <p class="small muted">Todos os planos incluem a aba Prompts de sites, com todos os prompts liberados (na versão do navegador).</p>
