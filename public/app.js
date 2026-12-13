@@ -32,7 +32,7 @@ function esc(s) {
 function brl(v) { return Number(v).toLocaleString("pt-BR", { style: "currency", currency: "BRL" }); }
 
 // Planos pagos (4, copiando o modelo do DevLeads com preços mais baixos):
-// Pro R$ 19,90 = 150 empresas/mês, Ultra R$ 34,90 = 400, Mega R$ 59,90 =
+// Pro R$ 19,00 = 150 empresas/mês, Ultra R$ 34,90 = 400, Mega R$ 59,90 =
 // 800, Master R$ 99,90 = 1.200. Todos valem 30 dias, com 200 envios/dia.
 const PLAN_NAMES = { pro: "Pro", ultra: "Ultra", mega: "Mega", master: "Master" };
 const PLAN_LIMITS = { pro: 150, ultra: 400, mega: 800, master: 1200 };
@@ -2657,7 +2657,7 @@ function maskCelular(value) {
   return `(${d.slice(0, 2)}) ${d.slice(2, 7)}-${d.slice(7)}`;
 }
 
-const PLAN_PRICES = { pro: 19.9, ultra: 34.9, mega: 59.9, master: 99.9 };
+const PLAN_PRICES = { pro: 19.0, ultra: 34.9, mega: 59.9, master: 99.9 };
 const MATERIAL_PRICE = 10;
 // Taxa de serviço da Cakto no Pix (R$ 0,99 em todos os checkouts, conferida
 // ao vivo em 2026-12-07). Só aparece no total exibido aqui: não entra no
@@ -3143,9 +3143,9 @@ async function renderAdminCakto() {
         <p class="small">Links de checkout dos produtos (aba Links de cada produto na Cakto) e o segredo do webhook. O segredo fica guardado só no servidor e nunca aparece inteiro aqui.</p>
         <label for="ck-secret">Segredo do webhook</label>
         <input type="password" id="ck-secret" autocomplete="off" maxlength="500" placeholder="Segredo gerado ao criar o webhook na Cakto" value="${esc(secret)}">
-        <label for="ck-pro">Checkout do Pro (R$ 19,90)</label>
+        <label for="ck-pro">Checkout do Pro (R$ 19,00)</label>
         <input type="text" id="ck-pro" maxlength="500" placeholder="https://pay.cakto.com.br/..." value="${esc(links.checkoutPro)}">
-        <label for="ck-pro-kit">Checkout do Pro + material (R$ 29,90) — opcional</label>
+        <label for="ck-pro-kit">Checkout do Pro + material (R$ 28,90) — opcional</label>
         <input type="text" id="ck-pro-kit" maxlength="500" placeholder="https://pay.cakto.com.br/... (se não tiver, o kit entra como order bump)" value="${esc(links.checkoutProKit)}">
         <label for="ck-ultra">Checkout do Ultra (R$ 34,90)</label>
         <input type="text" id="ck-ultra" maxlength="500" placeholder="https://pay.cakto.com.br/..." value="${esc(links.checkoutUltra)}">
@@ -3255,9 +3255,9 @@ async function renderAdminKiwify() {
         <p class="small">Links de checkout dos produtos (aba Links de cada produto na Kiwify) e o segredo do webhook. O segredo fica guardado só no servidor e nunca aparece inteiro aqui.</p>
         <label for="kw-token">Segredo (token) do webhook</label>
         <input type="password" id="kw-token" autocomplete="off" maxlength="500" placeholder="Token longo e aleatório cadastrado no webhook" value="${esc(token)}">
-        <label for="kw-pro">Checkout do Pro (R$ 19,90)</label>
+        <label for="kw-pro">Checkout do Pro (R$ 19,00)</label>
         <input type="text" id="kw-pro" maxlength="500" placeholder="https://pay.kiwify.com.br/..." value="${esc(links.checkoutPro)}">
-        <label for="kw-pro-kit">Checkout do Pro + material (R$ 29,90) — opcional</label>
+        <label for="kw-pro-kit">Checkout do Pro + material (R$ 28,90) — opcional</label>
         <input type="text" id="kw-pro-kit" maxlength="500" placeholder="https://pay.kiwify.com.br/... (se não tiver, o kit entra como order bump)" value="${esc(links.checkoutProKit)}">
         <label for="kw-ultra">Checkout do Ultra (R$ 34,90)</label>
         <input type="text" id="kw-ultra" maxlength="500" placeholder="https://pay.kiwify.com.br/..." value="${esc(links.checkoutUltra)}">
