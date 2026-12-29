@@ -32,23 +32,23 @@ const TRIAL_LEADS = 10;
 // 0 mensagens + número escondido: apagar TRIAL_MESSAGES, voltar canSeePhone
 // para só plano pago ativo/admin e o bloqueio plan_required no /api/send.
 const TRIAL_MESSAGES = 10;
-const PLAN_TOTAL_CENTS = { pro: 1900, ultra: 3490, mega: 5990, master: 9990 };
+const PLAN_TOTAL_CENTS = { start: 1000, pro: 1900, ultra: 3490, mega: 5990, master: 9990 };
 const MATERIAL_CENTS = 1000;
 
-// Planos pagos (4, copiando o modelo do DevLeads com preços mais baixos):
-// Pro R$ 19,00 = 150 empresas/mês, Ultra R$ 34,90 = 400, Mega R$ 59,90 =
-// 800, Master R$ 99,90 = 1.200. Valem 30 dias a partir da liberação.
+// Planos pagos (5): Start R$ 10,00 = 50 empresas/mês (plano mais barato,
+// pedido de João em 2026-12-28), Pro R$ 19,00 = 150, Ultra R$ 34,90 = 400,
+// Mega R$ 59,90 = 800, Master R$ 99,90 = 1.200. Valem 30 dias.
 // Dentro da validade, o limite é de empresas com WhatsApp reveladas no
 // período do plano, e cada envio conta 1 no limite de 200 envios por dia,
-// igual para os quatro planos. Vencidos os 30 dias, a conta volta ao
+// igual para todos os planos. Vencidos os 30 dias, a conta volta ao
 // comportamento do teste grátis. No teste grátis não há envios: mandar
 // mensagem exige plano pago ativo.
 const PLAN_DAYS = 30;
 const PLAN_MS = PLAN_DAYS * 24 * 60 * 60 * 1000;
-const PLAN_TIERS = ["pro", "ultra", "mega", "master"];
-const PLAN_NAMES = { pro: "Pro", ultra: "Ultra", mega: "Mega", master: "Master" };
-const PLAN_NEXT = { pro: "Ultra", ultra: "Mega", mega: "Master", master: null };
-const PLAN_COMPANIES_PER_PERIOD = { pro: 150, ultra: 400, mega: 800, master: 1200 };
+const PLAN_TIERS = ["start", "pro", "ultra", "mega", "master"];
+const PLAN_NAMES = { start: "Start", pro: "Pro", ultra: "Ultra", mega: "Mega", master: "Master" };
+const PLAN_NEXT = { start: "Pro", pro: "Ultra", ultra: "Mega", mega: "Master", master: null };
+const PLAN_COMPANIES_PER_PERIOD = { start: 50, pro: 150, ultra: 400, mega: 800, master: 1200 };
 const PLAN_SENDS_PER_DAY = 200;
 
 function planNameOf(tier) {
@@ -2944,13 +2944,16 @@ function kiwifyPlanOf(body, settings) {
   const productName = kiwifyField(body, "Product.name", "product.name", "product_name");
   if (productName) {
     const lower = productName.toLowerCase();
-    const tier = /master/.test(lower) ? "master" : /mega/.test(lower) ? "mega" : /ultra/.test(lower) ? "ultra" : /\bpro\b/.test(lower) ? "pro" : null;
+    const tier = /master/.test(lower) ? "master" : /mega/.test(lower) ? "mega" : /ultra/.test(lower) ? "ultra" : /\bpro\b/.test(lower) ? "pro" : /\bstart\b/.test(lower) ? "start" : null;
     if (tier) return { tier, material: /kit|material|como vender/i.test(productName) };
   }
   const amount = kiwifyNumber(body, "amount", "total_amount", "order_amount", "total", "price", "value", "Product.price", "product.price", "Product.amount", "product.amount");
   if (amount !== null) {
     const cents = amount >= 100 ? Math.round(amount) : Math.round(amount * 100);
     const byAmount = {
+      // Sem 1000 aqui: o kit sozinho também custa R$ 10,00. O Start é
+      // identificado pelo nome do produto ("WebHunter Start") ou pela oferta.
+      2000: { tier: "start", material: true },
       1900: { tier: "pro", material: false },
       2890: { tier: "pro", material: true },
       1990: { tier: "pro", material: false },
@@ -3204,6 +3207,12 @@ async function saveCaktoSettings(s) {
 // Master" R$ 99,90 e "WebHunter Master + kit" R$ 109,90, com o kit como
 // order bump no Mega e no Master, todos no webhook "WebHunter". O webhook
 // identifica o plano pelo nome do produto e pelo valor (caktoPlanOf).
+// Start R$ 10,00 (50 empresas/mês) e Start + kit R$ 20,00 criados na
+// Cakto em 2026-12-28 ("WebHunter Start" e "WebHunter Start + kit", kit
+// como order bump no Start); os dois produtos precisam estar no webhook
+// "WebHunter" existente para a liberação automática.
+const CAKTO_URL_START = "https://pay.cakto.com.br/q6z95b4_1576606";
+const CAKTO_URL_START_KIT = "https://pay.cakto.com.br/3bj56ag_1576629";
 const CAKTO_URL_MEGA = "https://pay.cakto.com.br/75fuw22_1461350";
 const CAKTO_URL_MEGA_KIT = "https://pay.cakto.com.br/c4g66i7_1461367";
 const CAKTO_URL_MASTER = "https://pay.cakto.com.br/33vyh8w_1461374";
@@ -3228,12 +3237,14 @@ route("GET", "/api/cakto/checkout", async (req, res, _body, query) => {
   // entra como order bump dentro do checkout da Cakto. Mega e Master usam
   // as constantes CAKTO_URL_* acima (ainda vazias: produto não criado).
   const baseLink =
-    tier === "ultra" ? settings.checkoutUltra
+    tier === "start" ? CAKTO_URL_START
+    : tier === "ultra" ? settings.checkoutUltra
     : tier === "mega" ? CAKTO_URL_MEGA
     : tier === "master" ? CAKTO_URL_MASTER
     : settings.checkoutPro;
   const kitLink =
-    tier === "ultra" ? settings.checkoutUltraKit
+    tier === "start" ? CAKTO_URL_START_KIT
+    : tier === "ultra" ? settings.checkoutUltraKit
     : tier === "mega" ? CAKTO_URL_MEGA_KIT
     : tier === "master" ? CAKTO_URL_MASTER_KIT
     : settings.checkoutProKit;
@@ -3242,7 +3253,7 @@ route("GET", "/api/cakto/checkout", async (req, res, _body, query) => {
   if (material && kitLink) base = kitLink;
   else if (material && !kitLink) kitViaOrderBump = true;
   if (!base) {
-    if (tier === "mega" || tier === "master") {
+    if (tier === "start" || tier === "mega" || tier === "master") {
       throw httpError(400, `O plano ${planNameOf(tier)} ainda não está à venda. Em breve.`);
     }
     throw httpError(400, "O pagamento pela Cakto ainda não está configurado. Fale com o suporte.");
@@ -3315,6 +3326,8 @@ function caktoPlanOf(data, settings) {
       return parts.length ? parts[parts.length - 1] : "";
     } catch { return ""; }
   };
+  if (CAKTO_URL_START) byOffer[offerOfLink(CAKTO_URL_START)] = { tier: "start", material: false };
+  if (CAKTO_URL_START_KIT) byOffer[offerOfLink(CAKTO_URL_START_KIT)] = { tier: "start", material: true };
   if (settings.checkoutPro) byOffer[offerOfLink(settings.checkoutPro)] = { tier: "pro", material: false };
   if (settings.checkoutProKit) byOffer[offerOfLink(settings.checkoutProKit)] = { tier: "pro", material: true };
   if (settings.checkoutUltra) byOffer[offerOfLink(settings.checkoutUltra)] = { tier: "ultra", material: false };
@@ -3324,13 +3337,16 @@ function caktoPlanOf(data, settings) {
   const productName = caktoField(data, "product.name");
   if (productName) {
     const lower = productName.toLowerCase();
-    const tier = /master/.test(lower) ? "master" : /mega/.test(lower) ? "mega" : /ultra/.test(lower) ? "ultra" : /\bpro\b/.test(lower) ? "pro" : null;
+    const tier = /master/.test(lower) ? "master" : /mega/.test(lower) ? "mega" : /ultra/.test(lower) ? "ultra" : /\bpro\b/.test(lower) ? "pro" : /\bstart\b/.test(lower) ? "start" : null;
     if (tier) return { tier, material: /kit|material|como vender/i.test(productName) };
   }
   const amount = caktoNumber(data, "amount", "offer.price");
   if (amount !== null) {
     const cents = amount >= 100 ? Math.round(amount) : Math.round(amount * 100);
     const byAmount = {
+      // Sem 1000 aqui: o kit sozinho também custa R$ 10,00. O Start é
+      // identificado pelo nome do produto ("WebHunter Start") ou pela oferta.
+      2000: { tier: "start", material: true },
       1900: { tier: "pro", material: false },
       2890: { tier: "pro", material: true },
       1990: { tier: "pro", material: false },
@@ -3823,6 +3839,7 @@ route("GET", "/api/admin/overview", async (req, res) => {
     confirmedPayments: confirmed.length,
     rejectedPayments: payments.filter((p) => p.status === "recusado").length,
     totalRevenueCents: confirmed.reduce((sum, p) => sum + p.total_cents, 0),
+    startSales: confirmed.filter((p) => p.tier === "start").length,
     proSales: confirmed.filter((p) => p.tier === "pro").length,
     ultraSales: confirmed.filter((p) => p.tier === "ultra").length,
     megaSales: confirmed.filter((p) => p.tier === "mega").length,
