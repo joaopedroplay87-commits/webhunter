@@ -31,12 +31,12 @@ function esc(s) {
 }
 function brl(v) { return Number(v).toLocaleString("pt-BR", { style: "currency", currency: "BRL" }); }
 
-// Planos pagos (4, copiando o modelo do DevLeads com preços mais baixos):
-// Pro R$ 19,00 = 150 empresas/mês, Ultra R$ 34,90 = 400, Mega R$ 59,90 =
-// 800, Master R$ 99,90 = 1.200. Todos valem 30 dias, com 200 envios/dia.
-const PLAN_NAMES = { pro: "Pro", ultra: "Ultra", mega: "Mega", master: "Master" };
-const PLAN_LIMITS = { pro: 150, ultra: 400, mega: 800, master: 1200 };
-const PLAN_NEXT = { pro: "Ultra", ultra: "Mega", mega: "Master", master: null };
+// Planos pagos (5): Start R$ 10,00 = 50 empresas/mês, Pro R$ 19,00 = 150,
+// Ultra R$ 34,90 = 400, Mega R$ 59,90 = 800, Master R$ 99,90 = 1.200.
+// Todos valem 30 dias, com 200 envios/dia.
+const PLAN_NAMES = { start: "Start", pro: "Pro", ultra: "Ultra", mega: "Mega", master: "Master" };
+const PLAN_LIMITS = { start: 50, pro: 150, ultra: 400, mega: 800, master: 1200 };
+const PLAN_NEXT = { start: "Pro", pro: "Ultra", ultra: "Mega", mega: "Master", master: null };
 const planName = (t) => PLAN_NAMES[t] ?? "Pro";
 function fmtPhone(phone) {
   if (!phone) return "";
@@ -2657,7 +2657,7 @@ function maskCelular(value) {
   return `(${d.slice(0, 2)}) ${d.slice(2, 7)}-${d.slice(7)}`;
 }
 
-const PLAN_PRICES = { pro: 19.0, ultra: 34.9, mega: 59.9, master: 99.9 };
+const PLAN_PRICES = { start: 10.0, pro: 19.0, ultra: 34.9, mega: 59.9, master: 99.9 };
 const MATERIAL_PRICE = 10;
 // Taxa de serviço da Cakto no Pix (R$ 0,99 em todos os checkouts, conferida
 // ao vivo em 2026-12-07). Só aparece no total exibido aqui: não entra no
@@ -2672,7 +2672,7 @@ const CAKTO_PIX_FEE = 0.99;
 // e não aparece mais nesta tela.
 async function openPix() {
   const dash = await api("/api/dashboard");
-  let tier = "pro";
+  let tier = "start";
   let material = false;
   let step = "planos";
   let ckError = "";
@@ -2692,6 +2692,10 @@ async function openPix() {
     if (step === "planos") {
       inner = `
         <h2 class="font-display" style="margin-top:0">Escolha o plano · 30 dias</h2>
+        <button type="button" class="plan ${tier === "start" ? "on" : ""}" data-tier="start">
+          <b>Start</b> <span class="chip green">Mais barato</span><span class="price">${brl(PLAN_PRICES.start)}</span>
+          <span class="small">50 empresas por mês · 200 envios por dia</span>
+        </button>
         <button type="button" class="plan ${tier === "pro" ? "on" : ""}" data-tier="pro">
           <b>Pro</b><span class="price">${brl(PLAN_PRICES.pro)}</span>
           <span class="small">150 empresas por mês · 200 envios por dia</span>
@@ -3614,6 +3618,7 @@ async function renderAdminOverview(content) {
         <div class="grid2">
           <div><div class="stat-num">${brl(o.totalRevenueCents / 100)}</div><div class="stat-label">receita confirmada</div></div>
           <div><div class="stat-num">${o.confirmedPayments}</div><div class="stat-label">pagamentos confirmados</div></div>
+          <div><div class="stat-num">${o.startSales ?? 0}</div><div class="stat-label">vendas do Start</div></div>
           <div><div class="stat-num">${o.proSales}</div><div class="stat-label">vendas do Pro</div></div>
           <div><div class="stat-num">${o.ultraSales}</div><div class="stat-label">vendas do Ultra</div></div>
           <div><div class="stat-num">${o.megaSales}</div><div class="stat-label">vendas do Mega</div></div>
@@ -3686,7 +3691,8 @@ async function renderAdminUsers(content) {
               <td><b>${esc(u.name)}</b><br><span class="muted">${esc(u.email)}</span><br><span class="muted">desde ${esc(fmtDate(u.createdAt))}</span>${u.isAdmin ? '<br><span class="chip green">Administrador</span>' : ""}</td>
               <td>${u.plan === "active" ? `Ativo (${planName(u.planTier)})${u.planExpiresAt ? `<br><span class="muted">até ${esc(fmtDate(u.planExpiresAt))}</span>` : ""}` : u.planExpired ? `<span class="chip amber">Plano vencido</span>` : "Teste grátis"}</td>
               <td>
-                ${u.plan !== "active" ? `<button type="button" class="btn btn-navy small" data-activate="${u.id}">Liberar Pro</button>
+                ${u.plan !== "active" ? `<button type="button" class="btn btn-ghost small" data-activate-start="${u.id}">Liberar Start</button>
+                <button type="button" class="btn btn-navy small" data-activate="${u.id}">Liberar Pro</button>
                 <button type="button" class="btn btn-ghost small" data-activate-ultra="${u.id}">Liberar Ultra</button>
                 <button type="button" class="btn btn-ghost small" data-activate-mega="${u.id}">Liberar Mega</button>
                 <button type="button" class="btn btn-ghost small" data-activate-master="${u.id}">Liberar Master</button>`
@@ -3695,6 +3701,12 @@ async function renderAdminUsers(content) {
             </tr>`).join("")}
         </tbody></table>
       </section>`;
+  root().querySelectorAll("[data-activate-start]").forEach((b) =>
+    b.addEventListener("click", async () => {
+      try { await post(`/api/admin/users/${b.getAttribute("data-activate-start")}/activate`, { tier: "start" }); toast("Plano Start liberado."); screenAdmin("usuarios"); }
+      catch (e) { toast(e.message); }
+    }),
+  );
   root().querySelectorAll("[data-activate]").forEach((b) =>
     b.addEventListener("click", async () => {
       try { await post(`/api/admin/users/${b.getAttribute("data-activate")}/activate`, { tier: "pro" }); toast("Plano Pro liberado."); screenAdmin("usuarios"); }
