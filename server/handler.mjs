@@ -24,14 +24,11 @@ const LOGIN_LOCK_MS = 15 * 60 * 1000;
 // Trava por IP do login: 30 tentativas com falha por IP em 15 min.
 const LOGIN_IP_MAX_FAILURES = 30;
 const LOGIN_IP_WINDOW_MS = 15 * 60 * 1000;
-const TRIAL_LEADS = 10;
-// REVERSÃO TEMPORÁRIA (João, 2026-12-12): o teste grátis volta a ter
-// 10 mensagens no WhatsApp, com o número visível, igual era antes de
-// 2026-12-11 — porque os vídeos no ar prometem "10 leads e 10 mensagens".
-// Quando a promoção (impulsionamentos) acabar, voltar para 10 leads e
-// 0 mensagens + número escondido: apagar TRIAL_MESSAGES, voltar canSeePhone
-// para só plano pago ativo/admin e o bloqueio plan_required no /api/send.
-const TRIAL_MESSAGES = 10;
+// Teste grátis mínimo (João, 2027-01-02): só 1 lead e 1 mensagem.
+// Número visível só nesse 1 lead; cota cravada no servidor, sem extras
+// do Motor/indicação no teste.
+const TRIAL_LEADS = 1;
+const TRIAL_MESSAGES = 1;
 const PLAN_TOTAL_CENTS = { start: 1000, pro: 1900, ultra: 3490, mega: 5990, master: 9990 };
 const MATERIAL_CENTS = 1000;
 
@@ -228,16 +225,36 @@ function planInfoOf(user) {
   };
 }
 
-// REVERSÃO TEMPORÁRIA (João, 2026-12-12): no teste grátis o número volta
-// a aparecer, porque para mandar as 10 mensagens do teste a pessoa precisa
-// ver o número — igual era antes de 2026-12-11. Quando a promoção acabar,
-// voltar para: só plano pago ativo (ou admin) vê o número.
+// Plano pago ativo/admin vê números. No teste, só o 1º lead revelado
+// (ver trialVisibleCompanyId) e empresas do próprio usuário.
 function canSeePhone(user) {
-  return true;
+  return planInfoOf(user).active || user.is_admin === 1;
+}
+
+// Empresa do único lead do teste: primeiro lead com celular revelado.
+// Contas antigas que revelaram vários no teste de 10 passam a ver o
+// número só desse primeiro; os demais ficam escondidos no servidor.
+async function trialVisibleCompanyId(user) {
+  if (canSeePhone(user)) return null;
+  const row = await get(
+    `SELECT ul.company_id AS id FROM user_leads ul
+     LEFT JOIN companies c ON c.id = ul.company_id
+     WHERE ul.user_id = ? AND ul.discovered_at IS NOT NULL
+     AND ${phoneKindSql(effectiveDigitsSql())} = 'mobile'
+     ORDER BY ul.discovered_at ASC, ul.id ASC LIMIT 1`,
+    [user.id],
+  );
+  return row ? Number(row.id) : null;
+}
+
+async function phoneVisibility(user) {
+  if (canSeePhone(user)) return () => true;
+  const visibleId = await trialVisibleCompanyId(user);
+  return (company) => company.owner_user_id === user.id || (visibleId !== null && Number(company.id) === visibleId);
 }
 
 // Quantos envios o usuário já fez no total (toda a vida da conta): a cota
-// de 10 mensagens do teste grátis conta aqui, no servidor, nunca no cliente.
+// de mensagem do teste grátis conta aqui, no servidor, nunca no cliente.
 async function trialSendsCount(userId) {
   const row = await get("SELECT COUNT(*) AS n FROM send_log WHERE user_id = ?", [userId]);
   return Number(row?.n ?? 0);
@@ -307,7 +324,7 @@ function canonicalSegment(name, segMap) {
 // outras regras. Teto de 9 créditos por dia e 20 por mês. Missões:
 // "lista" (revelar 10 empresas com celular num dia, +3) e "funil" (5
 // mudanças de etapa ou leads adicionados num dia, +6).
-// TESTE GRÁTIS: 10 leads cravado (decisão do João, 2026-12-13) — conta em
+// TESTE GRÁTIS: 1 lead cravado (decisão do João, 2026-12-13) — conta em
 // teste grátis NÃO ganha nem usa leads extras do Motor (nem das missões,
 // nem do bônus de feedback). A trava é no servidor, em três lugares:
 // checkMissions não concede nem converte, a busca/prévia contam extra = 0
@@ -398,7 +415,7 @@ async function checkMissions(user) {
     progress: Math.min(progressById[m.id], m.target),
     done: progressById[m.id] >= m.target,
   }));
-  // Teste grátis: 10 leads cravado (decisão do João, 2026-12-13) — o Motor
+  // Teste grátis: 1 lead cravado (decisão do João, 2026-12-13) — o Motor
   // não concede créditos nem converte em leads extras para contas em teste
   // grátis. O progresso das missões continua sendo calculado, mas nada é
   // concedido nem convertido. Planos pagos e admin continuam como antes.
@@ -617,7 +634,8 @@ function splitCompanyRow(row) {
 // mergeCompany de sempre (número escondido no teste, segmento canônico).
 function rowToMerged(row, segMap, showPhone) {
   const { c, lead } = splitCompanyRow(row);
-  return mergeCompany(c, lead, segMap, showPhone);
+  const show = typeof showPhone === "function" ? showPhone(c, lead) : showPhone;
+  return mergeCompany(c, lead, segMap, show);
 }
 
 // Monta a consulta de empresas visíveis (catálogo + importadas do
@@ -1542,7 +1560,7 @@ route("GET", "/api/dashboard", async (req, res) => {
     userTemplates.some((t) => !DEFAULT_TEMPLATES.some((dt) => dt.title === t.title && dt.body === t.body));
   // Cota mensal do plano pago: empresas com WhatsApp reveladas no período
   // (da liberação até hoje). No teste grátis a cota continua sendo os
-  // 10 leads revelados no total.
+  // 1 lead revelado no total.
   const companiesUsed = info.active ? await countDiscoveredMobile(user.id, info.periodStart ?? 0) : 0;
   const companiesLimit = info.companiesPerPeriod;
   sendJson(res, 200, {
@@ -1563,7 +1581,7 @@ route("GET", "/api/dashboard", async (req, res) => {
     planExpiresAt: info.expiresAt ? new Date(info.expiresAt).toISOString() : null,
     planExpired: info.expired,
     // REVERSÃO TEMPORÁRIA (João, 2026-12-12): o teste grátis tem
-    // 10 mensagens. canSend é verdadeiro enquanto restar mensagem grátis;
+    // 1 mensagem. canSend é verdadeiro enquanto restar mensagem grátis;
     // a contagem é no servidor (send_log), nunca no cliente. O admin não
     // tem cota de trial (manda 200/dia, como antes). A tela usa isto para
     // mostrar o bloqueio antes mesmo de abrir o formulário.
@@ -1581,12 +1599,12 @@ route("GET", "/api/dashboard", async (req, res) => {
     newLeads7d,
     leadsRemaining: isTrial ? Math.max(0, TRIAL_LEADS - trialLeadsUsed) : Math.max(0, companiesLimit - companiesUsed),
     // Contadores de uso do Início (números reais): no teste grátis o teto
-    // é de leads com WhatsApp (10); no plano pago o teto é de empresas
+    // é de leads com WhatsApp (1); no plano pago o teto é de empresas
     // reveladas no período do plano (150/400/800/1.200 por mês).
-    leadsUsed: isTrial ? trialLeadsUsed : companiesUsed,
+    leadsUsed: isTrial ? Math.min(trialLeadsUsed, TRIAL_LEADS) : companiesUsed,
     leadsLimit: isTrial ? TRIAL_LEADS : companiesLimit,
     approachReady,
-    // REVERSÃO TEMPORÁRIA (2026-12-12): 10 mensagens no teste grátis
+    // REVERSÃO TEMPORÁRIA (2026-12-12): 1 mensagem no teste grátis
     // (o admin não tem cota: -1, ilimitado no trial).
     messagesRemaining: isTrial && user.is_admin !== 1 ? Math.max(0, TRIAL_MESSAGES - sends.length) : -1,
     responded: (statusCount.get("respondeu") ?? 0) + (statusCount.get("interessado") ?? 0) + (statusCount.get("fechado") ?? 0),
@@ -1594,7 +1612,7 @@ route("GET", "/api/dashboard", async (req, res) => {
     cities: cityRows.map((r) => ({ name: r.city, state: r.state })),
     // Motor de Evolução: leads extras já ganhos e ainda não usados. A tela
     // do Início mostra "+X leads extras" junto ao saldo quando há algum.
-    // No teste grátis o saldo é 0 aqui (o teste é 10 leads cravado).
+    // No teste grátis o saldo é 0 aqui (o teste é 1 lead cravado).
     extraLeads: isTrial && user.is_admin !== 1 ? 0 : (await getEvolution(user.id)).extra_leads ?? 0,
   });
 });
@@ -1758,10 +1776,8 @@ route("POST", "/api/search-preview", async (req, res, body) => {
   const info = planInfoOf(user);
   const isTrial = !info.active;
   const isAdmin = user.is_admin === 1;
-  const discoveredCount = await countDiscoveredMobile(user.id);
-  // Motor de Evolução: os leads extras SOMAM à cota do plano pago (não
-  // furam as outras regras) e a prévia não consome nada. No teste grátis
-  // o extra é 0 (o teste é 10 leads cravado). O administrador não tem teto.
+  const discoveredCount = isTrial && !isAdmin ? await countDiscovered(user.id) : await countDiscoveredMobile(user.id);
+  // Motor: extras só no plano pago; no teste de 1 lead o extra é 0.
   const extraLeads = isAdmin || isTrial ? 0 : ((await getEvolution(user.id)).extra_leads ?? 0);
   let allowed = 10;
   if (isTrial && !isAdmin) allowed = Math.min(allowed, Math.max(0, TRIAL_LEADS - discoveredCount) + extraLeads);
@@ -1822,10 +1838,8 @@ route("POST", "/api/search", async (req, res, body) => {
   const info = planInfoOf(user);
   const isTrial = !info.active;
   const isAdmin = user.is_admin === 1;
-  const discoveredCount = await countDiscoveredMobile(user.id);
-  // Motor de Evolução: os leads extras SOMAM à cota do plano pago. No
-  // teste grátis o extra é 0 (o teste é 10 leads cravado, decisão
-  // 2026-12-13). O administrador não tem teto e não usa extras.
+  const discoveredCount = isTrial && !isAdmin ? await countDiscovered(user.id) : await countDiscoveredMobile(user.id);
+  // Motor: extras só no plano pago; no teste de 1 lead o extra é 0.
   const evo = isAdmin || isTrial ? null : await getEvolution(user.id);
   const extraLeads = evo?.extra_leads ?? 0;
   let allowed = limit;
@@ -1876,7 +1890,7 @@ route("POST", "/api/search", async (req, res, body) => {
   // REVERSÃO TEMPORÁRIA (2026-12-12): o número vai na resposta também no
   // teste grátis (canSeePhone devolve true); antes, a busca devolvia só a
   // empresa (nome, segmento, cidade e que tem WhatsApp).
-  const showPhone = canSeePhone(user);
+  const showPhone = true; // busca devolve no máximo o 1 lead do teste (ou plano/admin)
   for (const row of candRows) {
     const { c, lead: existing } = splitCompanyRow(row);
     if (existing) {
@@ -1970,7 +1984,7 @@ route("GET", "/api/companies", async (req, res, _body, query) => {
     lastSearchPlaces = [];
   }
   if (query.get("pin") === "1" && lastSearchPlaces.length > 0) f.pinPlaces = lastSearchPlaces;
-  const showPhone = canSeePhone(user);
+  const showPhone = await phoneVisibility(user);
   const page = await listCompanies(user.id, f, segGroups.canonical, showPhone, segGroups);
   // Contador da última busca: quantos leads foram revelados no instante
   // da busca mais recente (no máximo 10 por busca). O selo "Última busca"
@@ -2174,7 +2188,11 @@ route("POST", "/api/send", async (req, res, body) => {
   if (!info.active && user.is_admin !== 1) {
     const trialSends = await trialSendsCount(user.id);
     if (trialSends >= TRIAL_MESSAGES) {
-      throw httpError(403, "Você usou as 10 mensagens do teste grátis. Assine um plano para continuar mandando.", "trial_messages_used");
+      throw httpError(403, "Você usou a mensagem do teste grátis. Assine um plano a partir de R$ 10 para continuar mandando.", "trial_messages_used");
+    }
+    const visibleId = await trialVisibleCompanyId(user);
+    if (company.owner_user_id !== user.id && company.id !== visibleId) {
+      throw httpError(403, "No teste grátis você manda mensagem só para o seu 1 lead. Assine um plano a partir de R$ 10 para continuar.", "plan_required");
     }
   }
   const lead = await get(
@@ -2217,13 +2235,14 @@ route("GET", "/api/history", async (req, res) => {
   // REVERSÃO TEMPORÁRIA (2026-12-12): o histórico mostra o número também
   // no teste grátis (canSeePhone devolve true); antes, uma conta que pagou
   // e venceu ainda teria os envios antigos no histórico sem o número.
-  const showPhone = canSeePhone(user);
+  const visibleId = await trialVisibleCompanyId(user);
+  const showAll = canSeePhone(user);
   sendJson(res, 200, {
     entries: rows.map((r) => ({
       id: r.id,
       companyId: r.company_id,
       companyName: r.company_name,
-      phone: showPhone ? r.phone : null,
+      phone: showAll || (visibleId !== null && Number(r.company_id) === visibleId) ? r.phone : null,
       message: r.message,
       createdAt: new Date(r.created_at).toISOString(),
     })),
@@ -2600,7 +2619,7 @@ route("POST", "/api/feedback", async (req, res, body) => {
   );
   // Bônus de feedback do Motor de Evolução: um feedback de verdade (20 ou
   // mais caracteres) libera +10 leads extras, uma única vez por conta.
-  // No teste grátis o bônus não vale (o teste é 10 leads cravado, decisão
+  // No teste grátis o bônus não vale (o teste é 1 lead cravado, decisão
   // 2026-12-13): o feedback é registrado do mesmo jeito, mas nada é
   // concedido — nem o marcador, para a conta poder ganhar depois que
   // assinar um plano.
