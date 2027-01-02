@@ -327,7 +327,7 @@ $("#auth-form").addEventListener("submit", async (e) => {
 const LEGAL = {
   termos: {
     title: "Termos de uso",
-    body: "O WebHunter é uma ferramenta de prospecção comercial: ele reúne empresas reais com telefone público e ajuda você a entrar em contato oferecendo seus serviços. Você é responsável pelas mensagens que envia e pelo respeito às regras do WhatsApp e à legislação (incluindo a LGPD e as regras contra spam). O teste grátis dá direito a 10 leads e 10 mensagens no WhatsApp. Para mandar mais mensagens e continuar usando sem limite, é preciso assinar um plano. Os planos pagos duram 30 dias, são pagos uma única vez via Pix e não renovam sozinhos. O pagamento é feito no checkout da Cakto e o plano é liberado sozinho quando o pagamento é aprovado. Se a liberação demorar, o administrador pode confirmar o pagamento manualmente.",
+    body: "O WebHunter é uma ferramenta de prospecção comercial: ele reúne empresas reais com telefone público e ajuda você a entrar em contato oferecendo seus serviços. Você é responsável pelas mensagens que envia e pelo respeito às regras do WhatsApp e à legislação (incluindo a LGPD e as regras contra spam). O teste grátis dá direito a 1 lead e 1 mensagem no WhatsApp. Para mandar mais mensagens e continuar usando sem limite, é preciso assinar um plano. Os planos pagos duram 30 dias, são pagos uma única vez via Pix e não renovam sozinhos. O pagamento é feito no checkout da Cakto e o plano é liberado sozinho quando o pagamento é aprovado. Se a liberação demorar, o administrador pode confirmar o pagamento manualmente.",
   },
   privacidade: {
     title: "Política de privacidade",
@@ -696,7 +696,7 @@ async function openApproach(company) {
   const sendBtn = $("#ab-send");
   if (sendBtn) sendBtn.addEventListener("click", async () => {
     // Mesmo fluxo do modal de envio: o bloqueio aparece antes de qualquer
-    // coisa quando as 10 mensagens do teste acabaram (canSend false), e o
+    // coisa quando a mensagem do teste acabaram (canSend false), e o
     // servidor barra com trial_messages_used quando a cota estourou.
     let canSend = true;
     try { canSend = (await api("/api/dashboard")).canSend !== false; } catch { /* o servidor barra na hora do envio */ }
@@ -859,7 +859,7 @@ function bindCompanyCards(companies, refresh) {
   );
 }
 
-// Bloqueio de envio: aparece quando as 10 mensagens do teste grátis
+// Bloqueio de envio: aparece quando a mensagem do teste grátis
 // acabaram (kind "trial_used"). Mostra o motivo e o botão para os Planos
 // (que abre a tela de pagamento). kind "phone": bloqueio antigo, por ver o
 // número — o número não é mais bloqueado no teste (reversão temporária
@@ -868,8 +868,8 @@ function openSendBlockedModal(kind) {
   const phone = kind === "phone";
   const trialUsed = kind === "trial_used";
   openModal(`
-    <h2 class="font-display" style="margin-top:0">${trialUsed ? "Você usou as 10 mensagens do teste grátis" : phone ? "Pra ver o número e mandar mensagem, assine um plano" : "Pra mandar mensagem, assine um plano"}</h2>
-    <p>${trialUsed ? "O teste grátis tem 10 mensagens no WhatsApp. Para continuar mandando, assine um plano." : phone ? "No teste grátis você vê as empresas, mas o número do WhatsApp e o envio de mensagens são só para quem tem plano pago." : "No teste grátis você busca e acha as empresas, mas mandar mensagem no WhatsApp é só para quem tem plano pago."}</p>
+    <h2 class="font-display" style="margin-top:0">${trialUsed ? "Você usou a mensagem do teste grátis" : phone ? "Pra ver o número e mandar mensagem, assine um plano" : "Pra mandar mensagem, assine um plano"}</h2>
+    <p>${trialUsed ? "O teste grátis tem 1 mensagem no WhatsApp. Para continuar mandando, assine um plano a partir de R$ 10." : phone ? "No teste grátis você vê as empresas, mas o número do WhatsApp e o envio de mensagens são só para quem tem plano pago." : "No teste grátis você busca e acha as empresas, mas mandar mensagem no WhatsApp é só para quem tem plano pago."}</p>
     <div class="row">
       <button type="button" class="btn btn-ghost" data-close>Cancelar</button>
       <button type="button" class="btn btn-green" id="wa-plans">Ver planos</button>
@@ -883,7 +883,7 @@ async function openWhats(company) {
   let templates = [];
   try { templates = (await api("/api/templates")).templates; } catch { /* sem modelos */ }
   // Quem não pode mandar nem vê o formulário: o bloqueio aparece antes
-  // (só quando as 10 mensagens do teste acabaram).
+  // (só quando a mensagem do teste acabaram).
   let canSend = true;
   try { canSend = (await api("/api/dashboard")).canSend !== false; } catch { /* o servidor barra na hora do envio */ }
   if (!canSend) { openSendBlockedModal("trial_used"); return; }
@@ -922,7 +922,7 @@ async function openWhats(company) {
       toast("Envio registrado. O lead virou Contatado.");
       renderScreen();
     } catch (e) {
-      // Se as 10 mensagens do teste acabaram (ou o plano venceu) entre abrir
+      // Se a mensagem do teste acabaram (ou o plano venceu) entre abrir
       // o modal e apertar enviar, o servidor barra com trial_messages_used:
       // mostra o bloqueio com o botão para os Planos, em vez de só um erro.
       if (e.code === "plan_required" || e.code === "trial_messages_used") { openSendBlockedModal("trial_used"); return; }
@@ -1235,13 +1235,13 @@ async function screenHome() {
     </section>`;
   // Motor de Evolução (começa expandido): missões do dia que devolvem
   // capacidade — cada 3 créditos viram 1 lead extra, somando à cota.
-  // No teste grátis a seção aparece travada (o teste é 10 leads cravado,
+  // No teste grátis a seção aparece travada (o teste é 1 lead cravado,
   // decisão 2026-12-13): sem missões nem promessa de extra, só o convite
   // para ver os planos.
   const evolutionCard = !evo ? "" : evo.locked ? `
     <section class="card dv-card">
       <span><span class="dv-kicker">Motor de Evolução · só no plano pago</span><span class="font-display dv-title" style="display:block">Prospecção que devolve capacidade</span></span>
-      <p class="dv-progress">No teste grátis o limite é 10 leads, sem extras. Quem assina um plano completa missões do dia e ganha leads extras: cada 3 créditos viram 1 lead a mais na cota.</p>
+      <p class="dv-progress">No teste grátis o limite é 1 lead, sem extras. Quem assina um plano completa missões do dia e ganha leads extras: cada 3 créditos viram 1 lead a mais na cota.</p>
       <button type="button" class="btn btn-green" id="evo-plans" style="width:auto">Ver planos →</button>
     </section>` : `
     <section class="card dv-card">
@@ -1318,7 +1318,7 @@ async function screenHome() {
       <button type="button" class="btn btn-green" id="home-resume" style="width:auto">${esc(resume.cta)}</button>
     </section>`;
   // Contadores de uso ("Limite do plano atual", estilo DevLeads), todos com
-  // números reais do servidor: teste grátis mostra leads X/10 e mensagens
+  // números reais do servidor: teste grátis mostra leads X/1 e mensagens
   // enviadas X/10 (ou o aviso quando as 10 acabaram); plano pago mostra
   // empresas reveladas no mês (X/150, X/400, X/800 ou X/1.200), envios de
   // hoje e o total de leads encontrados.
@@ -1332,8 +1332,8 @@ async function screenHome() {
       ${d.canSend
         ? user?.isAdmin
           ? `<div class="dv-usage-row"><div class="dv-usage-head"><span class="dv-usage-label">Envios hoje</span><span class="dv-usage-value">${d.sentToday}/${d.sendLimitPerDay}</span></div><div class="dv-bar"><span style="width:${Math.min(100, Math.round((d.sentToday / d.sendLimitPerDay) * 100))}%"></span></div></div>`
-          : `<div class="dv-usage-row"><div class="dv-usage-head"><span class="dv-usage-label">Mensagens do teste grátis</span><span class="dv-usage-value">${d.sentTotal}/10</span></div><div class="dv-bar"><span style="width:${Math.min(100, Math.round((d.sentTotal / 10) * 100))}%"></span></div></div>`
-        : `<div class="dv-usage-row"><div class="dv-usage-head"><span class="dv-usage-label">Mensagens enviadas</span><span class="dv-usage-value">${d.sentTotal}</span></div><p class="dv-usage-sub">Você usou as 10 mensagens do teste grátis. Assine um plano para continuar mandando.</p></div>`}`;
+          : `<div class="dv-usage-row"><div class="dv-usage-head"><span class="dv-usage-label">Mensagens do teste grátis</span><span class="dv-usage-value">${Math.min(d.sentTotal,1)}/1</span></div><div class="dv-bar"><span style="width:${Math.min(100, Math.round((Math.min(d.sentTotal,1) / 1) * 100))}%"></span></div></div>`
+        : `<div class="dv-usage-row"><div class="dv-usage-head"><span class="dv-usage-label">Mensagens enviadas</span><span class="dv-usage-value">${d.sentTotal}</span></div><p class="dv-usage-sub">Você usou a mensagem do teste grátis. Assine um plano para continuar mandando.</p></div>`}`;
   const usageCard = `
     <section class="card dv-card">
       <p class="dv-kicker">Limite do plano atual</p>
@@ -1459,7 +1459,7 @@ async function screenSearch() {
   // já aceita; antes a tela bloqueava o botão mesmo com extras sobrando).
   const searchDisabled = (trialExhausted || paidExhausted) && (d.extraLeads ?? 0) <= 0;
   const exhaustedHint = trialExhausted
-    ? "Seus 10 leads do teste grátis já foram revelados. Libere o acesso completo com Pix para continuar buscando."
+    ? "Seu lead do teste grátis já foi revelado. Libere o acesso completo com Pix, plano a partir de R$ 10, para continuar buscando."
     : paidExhausted
       ? `Você usou as ${d.companiesLimit} empresas do seu plano ${planName(d.planTier)}. ${PLAN_NEXT[d.planTier] ? `Renove ou suba para o ${PLAN_NEXT[d.planTier]}.` : "Renove para continuar buscando."}`
       : "";
@@ -1772,11 +1772,11 @@ async function screenSearch() {
         // de Meus leads, em vez de um toast que some em 3 s).
         // "cappedByTrial" do servidor só quer dizer que a cota do teste
         // limitou o tamanho desta busca (ex.: 5 restantes de 10), não que o
-        // teste acabou — então a mensagem de "10 leads revelados" só vale
+        // teste acabou — então a mensagem de "lead revelado" só vale
         // quando o total revelado chegou mesmo a 10.
         if (data.found.length === 0) {
           leadsNotice = data.cappedByTrial && data.totalDiscovered >= 10
-            ? "Seus 10 leads do teste grátis já foram revelados. Libere o acesso completo com Pix para continuar buscando."
+            ? "Seu lead do teste grátis já foi revelado. Libere o acesso completo com Pix, plano a partir de R$ 10, para continuar buscando."
             : "Nenhuma empresa nova com esses filtros. Tente outra cidade ou segmento.";
         }
         go("leads");
